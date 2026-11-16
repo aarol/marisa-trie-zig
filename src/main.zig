@@ -4,8 +4,8 @@ const Io = std.Io;
 const marisa = @import("marisa");
 
 pub fn main(init: std.process.Init) !void {
-    const keys: [1]marisa.Key = .{.{ .str = "Hello" }};
-    const config: marisa.Config = .default;
+    var keys: [1]marisa.Key = .{.{ .str = "Hello" }};
+    const config: marisa.Config = .{};
     const allocator = init.arena.allocator();
     defer init.arena.deinit();
     var trie: marisa.Trie = try .init(allocator, &keys, config);

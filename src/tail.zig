@@ -1,5 +1,7 @@
-const Entry = @import("entry.zig").Entry;
+const std = @import("std");
+
 const BitVector = @import("bit_vector.zig").BitVector;
+const Entry = @import("entry.zig").Entry;
 
 /// Packs all tail strings into a compact byte buffer, merging suffixes
 pub const Tail = struct {
@@ -117,7 +119,5 @@ test "Tail" {
         const slice = tail.get(offsets.items[i]);
         try std.testing.expectEqualSentinel(u8, 0, entries.items[i].str, slice);
     }
-    tail.deinit(allocator); 
+    tail.deinit(allocator);
 }
-
-const std = @import("std");

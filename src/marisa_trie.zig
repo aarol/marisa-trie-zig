@@ -1,6 +1,8 @@
+const std = @import("std");
+
 const BitVector = @import("bit_vector.zig").BitVector;
-const Tail = @import("tail.zig").Tail;
 const Entry = @import("entry.zig").Entry;
+const Tail = @import("tail.zig").Tail;
 
 const NodeOrder = enum {
     label_order,
@@ -8,19 +10,14 @@ const NodeOrder = enum {
 };
 
 pub const Config = struct {
-    node_order: NodeOrder,
-    num_tries: usize,
-
-    pub const default: Config = .{
-        .node_order = NodeOrder.weight_order,
-        .num_tries = 3,
-    };
+    node_order: NodeOrder = NodeOrder.weight_order,
+    num_tries: usize = 3,
 };
 
 pub const MarisaTrie = struct {
     trie: LoudsTrie,
 
-    pub fn init(allocator: std.mem.Allocator, keys: []const Key, config: Config) !MarisaTrie {
+    pub fn init(allocator: std.mem.Allocator, keys: []Key, config: Config) !MarisaTrie {
         const trie = try LoudsTrie.init(allocator, keys, config, false);
         return .{ .trie = trie };
     }
@@ -28,11 +25,20 @@ pub const MarisaTrie = struct {
     pub fn numTries(self: MarisaTrie) usize {
         return self.trie.numTries();
     }
+
+    pub fn numKeys(self: MarisaTrie) usize {
+        return self.trie.size();
+    }
+
+    pub fn deinit(self: *MarisaTrie, allocator: std.mem.Allocator) void {
+        self.trie.deinit(allocator);
+    }
 };
 
 pub const Key = struct {
     str: []const u8,
     meta: union { weight: f32, terminal: u32 } = .{ .weight = 0 },
+    id: usize = 0,
 
     fn set_terminal(self: *Key, terminal: usize) void {
         std.debug.assert(terminal <= std.math.maxInt(u32));
@@ -44,13 +50,21 @@ pub const Key = struct {
     }
 };
 
-pub fn InternalKey(comptime reversed: bool) type {
+/// If reversed is true, the chars of the keys are in reverse order
+fn InternalKey(comptime reversed: bool) type {
     return struct {
         const Self = @This();
         str: []const u8,
-        meta: union {
-            weight: f32,
-            terminal: u32,
+        meta: blk: {
+            // In safe mode, Zig will actually check if we're
+            // accessing a field that is not 'active',
+            // which we do during trie construction,
+            // so disable this check (although it is very nice!).
+            @setRuntimeSafety(false);
+            break :blk union {
+                weight: f32,
+                terminal: u32,
+            };
         },
         id: u32 = 0,
 
@@ -94,6 +108,7 @@ pub fn InternalKey(comptime reversed: bool) type {
 const LoudsTrie = struct {
     louds: BitVector,
     link_flags: BitVector,
+    terminal_flags: BitVector,
     bases: std.ArrayList(u8),
     num_l1_nodes: usize = 0,
     tail: ?*Tail,
@@ -102,11 +117,12 @@ const LoudsTrie = struct {
     pub const empty: LoudsTrie = .{
         .louds = BitVector.empty,
         .link_flags = BitVector.empty,
+        .terminal_flags = BitVector.empty,
         .bases = .empty,
         .tail = null,
-        .config = .default,
+        .config = .{},
     };
-    fn init(allocator: std.mem.Allocator, keyset: []const Key, config: Config, comptime reverse: bool) !LoudsTrie {
+    fn init(allocator: std.mem.Allocator, keyset: []Key, config: Config, comptime reverse: bool) !LoudsTrie {
         var trie: LoudsTrie = .empty;
         trie.config = config;
         try trie.build_(allocator, keyset, reverse);
@@ -114,7 +130,7 @@ const LoudsTrie = struct {
         return trie;
     }
 
-    fn build_(self: *LoudsTrie, allocator: std.mem.Allocator, keyset: []const Key, comptime reverse: bool) !void {
+    fn build_(self: *LoudsTrie, allocator: std.mem.Allocator, keyset: []Key, comptime reverse: bool) !void {
         var keys: std.ArrayList(InternalKey(reverse)) = .empty;
         try keys.resize(allocator, keyset.len);
 
@@ -124,8 +140,52 @@ const LoudsTrie = struct {
         }
 
         var terminals: std.ArrayList(u32) = .empty;
+        defer terminals.deinit(allocator);
 
         try self.build_trie(allocator, false, &keys, &terminals, 1);
+
+        // Terminal, id
+        const TerminalIdPair = struct {
+            u32,
+            u32,
+        };
+        const sortFn = struct {
+            fn lessThan(_: void, lhs: TerminalIdPair, rhs: TerminalIdPair) bool {
+                return lhs.@"0" < rhs.@"0" and lhs.@"1" < rhs.@"1";
+            }
+        }.lessThan;
+        const pairs_size = terminals.items.len;
+        var pairs: std.ArrayList(TerminalIdPair) = .empty;
+        try pairs.resize(allocator, pairs_size);
+        defer pairs.deinit(allocator);
+
+        for (0..pairs_size) |i| {
+            pairs.items[i] = .{ terminals.items[i], @intCast(i) };
+        }
+        terminals.clearAndFree(allocator);
+        std.mem.sort(TerminalIdPair, pairs.items, {}, sortFn);
+
+        var node_id: usize = 0;
+        for (0..pairs_size) |i| {
+            while (node_id < pairs.items[i].@"0") {
+                try self.terminal_flags.append(allocator, 0);
+                node_id += 1;
+            }
+            if (node_id == pairs.items[i].@"0") {
+                try self.terminal_flags.append(allocator, 1);
+                node_id += 1;
+            }
+        }
+        while (node_id < self.bases.items.len) {
+            try self.terminal_flags.append(allocator, 0);
+            node_id += 1;
+        }
+        try self.terminal_flags.append(allocator, 0);
+        try self.terminal_flags.build(allocator, false, true);
+
+        for (0..keyset.len) |i| {
+            keyset[pairs.items[i].@"1"].id = self.terminal_flags.rank1(pairs.items[i].@"0");
+        }
     }
 
     fn build_trie(self: *LoudsTrie, allocator: std.mem.Allocator, comptime reverse: bool, keys: *std.ArrayList(InternalKey(reverse)), terminals: *std.ArrayList(u32), trie_id: usize) !void {
@@ -147,7 +207,9 @@ const LoudsTrie = struct {
 
         var next_keys: std.ArrayList(Key_) = .empty;
         var queue: std.Deque(Range) = .empty;
+        defer queue.deinit(allocator);
         var w_ranges: std.ArrayList(WeightedRange) = .empty;
+        defer w_ranges.deinit(allocator);
 
         try queue.pushFront(allocator, .{ .begin = 0, .end = @intCast(keys.items.len), .key_pos = 0 });
 
@@ -237,7 +299,7 @@ const LoudsTrie = struct {
             var entries: std.ArrayList(Entry) = .empty;
             entries.resize(allocator, keys.items.len);
             for (0..keys.items.len) |i| {
-                entries.items[i].str = keys.items[i].str;
+                entries.items[i] = .{ .str = keys.items[i].str };
             }
             self.tail = try Tail.init(allocator, entries.items, terminals);
         }
@@ -266,6 +328,18 @@ const LoudsTrie = struct {
     fn numTries(self: LoudsTrie) usize {
         return self.config.num_tries;
     }
+
+    fn size(self: LoudsTrie) usize {
+        return self.terminal_flags.num_1s;
+    }
+
+    fn deinit(self: *LoudsTrie, allocator: std.mem.Allocator) void {
+        self.bases.deinit(allocator);
+        self.link_flags.deinit(allocator);
+        self.terminal_flags.deinit(allocator);
+        self.louds.deinit(allocator);
+        if (self.tail) |tail| tail.deinit(allocator);
+    }
 };
 
 const Range = struct {
@@ -287,4 +361,13 @@ const WeightedRange = struct {
     }
 };
 
-const std = @import("std");
+test "Tiny trie" {
+    const allocator = std.testing.allocator;
+    var keys = [_]Key{ .{ .str = "batch" }, .{ .str = "bet" }, .{ .str = "chat" }, .{ .str = "check" }, .{ .str = "check" } };
+    const config: Config = .{ .num_tries = 1 };
+    var trie: MarisaTrie = try .init(allocator, &keys, config);
+    defer trie.deinit(allocator);
+
+    try std.testing.expectEqual(1, trie.numTries());
+    try std.testing.expectEqual(4, trie.numKeys());
+}

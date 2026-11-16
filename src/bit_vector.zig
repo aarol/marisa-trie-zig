@@ -23,11 +23,13 @@ pub const BitVector = struct {
         std.debug.assert(self.size != std.math.maxInt(u32));
 
         if (self.size == @bitSizeOf(Unit) * self.units.items.len) {
+            const old_len = self.units.items.len;
             try self.units.resize(allocator, self.units.items.len + (64 / WordSize));
+            @memset(self.units.items[old_len..], 0);
         }
 
         if (bit == 1) {
-            self.units.items[self.size / WordSize] |= (@as(Unit, 1) << @truncate(self.size & WordSize));
+            self.units.items[self.size / WordSize] |= (@as(Unit, 1) << @intCast(self.size % WordSize));
             self.num_1s += 1;
         }
         self.size += 1;
@@ -51,7 +53,9 @@ pub const BitVector = struct {
     fn build_index(self: *BitVector, bv: *BitVector, allocator: std.mem.Allocator, enables_select0: bool, enables_select1: bool) !void {
         const num_bits = bv.size;
 
+        const old_ranks_len = self.ranks.items.len;
         try self.ranks.resize(allocator, (num_bits / 512) + @intFromBool((num_bits % 512) == 0) + 1);
+        @memset(self.ranks.items[old_ranks_len..], .{ .rel_hi = 0, .rel_lo = 0 });
 
         var num_0s: usize = 0;
         var num_1s: usize = 0;
@@ -60,7 +64,7 @@ pub const BitVector = struct {
         for (0..num_units) |unit_id| {
             const bit_id = unit_id * WordSize;
 
-            if ((bit_id & 64) == 0) {
+            if ((bit_id % 64) == 0) {
                 const rank_id = bit_id / 512;
 
                 switch ((bit_id / 64) % 8) {
@@ -229,6 +233,30 @@ pub const BitVector = struct {
         return pos;
     }
 
+    pub fn rank1(self: *BitVector, i: usize) usize {
+        std.debug.assert(self.ranks.items.len > 0);
+        std.debug.assert(i <= self.size);
+
+        const rank = &self.ranks.items[i / 512];
+        var offset = rank.abs;
+
+        offset += switch ((i / 64) % 8) {
+            0 => 0,
+            1 => @as(u32, @intCast(rank.rel1())),
+            2 => @as(u32, @intCast(rank.rel2())),
+            3 => @as(u32, @intCast(rank.rel3())),
+            4 => @as(u32, @intCast(rank.rel4())),
+            5 => @as(u32, @intCast(rank.rel5())),
+            6 => @as(u32, @intCast(rank.rel6())),
+            7 => @as(u32, @intCast(rank.rel7())),
+            else => unreachable,
+        };
+        if ((i % 64) != 0) {
+            offset += @popCount(self.units.items[i / 64] & ((@as(Unit, 1) << @intCast(i % 64)) - 1));
+        }
+        return offset;
+    }
+
     // fn swap(self: *BitVector, rhs: *BitVector) void {
     //     std.mem.swap(std.ArrayList(Unit), self.units, rhs.units);
     //     std.mem.swap(usize, self.size, rhs.size);
@@ -286,7 +314,7 @@ const RankIndex = struct {
     }
 
     fn rel1(self: *RankIndex) usize {
-        return self.el_lo_ & 0x7F;
+        return self.rel_lo & 0x7F;
     }
     fn rel2(self: *RankIndex) usize {
         return (self.rel_lo >> 7) & 0xFF;
@@ -298,7 +326,7 @@ const RankIndex = struct {
         return (self.rel_lo >> 23) & 0x1FF;
     }
     fn rel5(self: *RankIndex) usize {
-        return self.el_hi_ & 0x1FF;
+        return self.rel_hi & 0x1FF;
     }
     fn rel6(self: *RankIndex) usize {
         return (self.rel_hi >> 9) & 0x1FF;
