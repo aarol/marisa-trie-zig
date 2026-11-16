@@ -54,7 +54,7 @@ pub const BitVector = struct {
         const num_bits = bv.size;
 
         const old_ranks_len = self.ranks.items.len;
-        try self.ranks.resize(allocator, (num_bits / 512) + @intFromBool((num_bits % 512) == 0) + 1);
+        try self.ranks.resize(allocator, (num_bits / 512) + @intFromBool((num_bits % 512) != 0) + 1);
         @memset(self.ranks.items[old_ranks_len..], .{ .rel_hi = 0, .rel_lo = 0 });
 
         var num_0s: usize = 0;
@@ -115,7 +115,8 @@ pub const BitVector = struct {
                     const unit_num_0s =
                         @min(bits_remaining, WordSize) - unit_num_1s;
 
-                    const zero_bit_id = (0 - num_0s) % 512;
+                    // wrapping subtraction
+                    const zero_bit_id = (0 -% num_0s) % 512;
                     if (unit_num_0s > zero_bit_id) {
                         // select0s_ is uint32_t, but select_bit returns size_t, so cast to
                         // suppress narrowing conversion warning.  push_back checks the
@@ -125,7 +126,8 @@ pub const BitVector = struct {
                     num_0s += unit_num_0s;
                 }
                 if (enables_select1) {
-                    const one_bit_id = (0 - num_1s) % 512;
+                    // wrapping subtraction
+                    const one_bit_id = (0 -% num_1s) % 512;
                     if (unit_num_1s > one_bit_id) {
                         try self.select1s.append(allocator, @intCast(select_bit(one_bit_id, bit_id, unit)));
                     }

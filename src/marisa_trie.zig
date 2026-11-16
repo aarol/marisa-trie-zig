@@ -22,12 +22,16 @@ pub const MarisaTrie = struct {
         return .{ .trie = trie };
     }
 
-    pub fn numTries(self: MarisaTrie) usize {
+    pub fn numTries(self: *MarisaTrie) usize {
         return self.trie.numTries();
     }
 
-    pub fn numKeys(self: MarisaTrie) usize {
+    pub fn numKeys(self: *MarisaTrie) usize {
         return self.trie.size();
+    }
+
+    pub fn numNodes(self: *MarisaTrie) usize {
+        return self.trie.numNodes();
     }
 
     pub fn deinit(self: *MarisaTrie, allocator: std.mem.Allocator) void {
@@ -37,7 +41,7 @@ pub const MarisaTrie = struct {
 
 pub const Key = struct {
     str: []const u8,
-    meta: union { weight: f32, terminal: u32 } = .{ .weight = 0 },
+    meta: union { weight: f32, terminal: u32 } = .{ .weight = 1 },
     id: usize = 0,
 
     fn set_terminal(self: *Key, terminal: usize) void {
@@ -132,6 +136,7 @@ const LoudsTrie = struct {
 
     fn build_(self: *LoudsTrie, allocator: std.mem.Allocator, keyset: []Key, comptime reverse: bool) !void {
         var keys: std.ArrayList(InternalKey(reverse)) = .empty;
+        defer keys.deinit(allocator);
         try keys.resize(allocator, keyset.len);
 
         for (keyset, 0..) |k, i| {
@@ -151,7 +156,10 @@ const LoudsTrie = struct {
         };
         const sortFn = struct {
             fn lessThan(_: void, lhs: TerminalIdPair, rhs: TerminalIdPair) bool {
-                return lhs.@"0" < rhs.@"0" and lhs.@"1" < rhs.@"1";
+                if (lhs.@"0" != rhs.@"0") {
+                    return lhs.@"0" < rhs.@"0";
+                }
+                return lhs.@"1" < rhs.@"1";
             }
         }.lessThan;
         const pairs_size = terminals.items.len;
@@ -211,11 +219,11 @@ const LoudsTrie = struct {
         var w_ranges: std.ArrayList(WeightedRange) = .empty;
         defer w_ranges.deinit(allocator);
 
-        try queue.pushFront(allocator, .{ .begin = 0, .end = @intCast(keys.items.len), .key_pos = 0 });
+        try queue.pushBack(allocator, .{ .begin = 0, .end = @intCast(keys.items.len), .key_pos = 0 });
 
         while (queue.popFront()) |r| {
             var range: Range = r;
-            const node_id = self.link_flags.size - queue.len;
+            const node_id = self.link_flags.size - queue.len - 1;
 
             while ((range.begin < range.end) and
                 (keys.items[range.begin].str.len == range.key_pos))
@@ -242,7 +250,7 @@ const LoudsTrie = struct {
             try w_ranges.append(allocator, .{ .range = range, .weight = weight });
 
             if (self.config.node_order == NodeOrder.weight_order) {
-                std.mem.sort(WeightedRange, w_ranges.items, {}, WeightedRange.lessThan);
+                std.mem.sort(WeightedRange, w_ranges.items, {}, WeightedRange.greaterThan);
             }
 
             if (node_id == 0) {
@@ -252,9 +260,8 @@ const LoudsTrie = struct {
             for (w_ranges.items) |w_range| {
                 var key_pos = w_range.range.key_pos + 1;
                 while (key_pos < keys.items[w_range.range.begin].str.len) {
-                    var j: usize = 0;
-                    for (w_range.range.begin + 1..w_range.range.end) |j_| {
-                        j = j_;
+                    var j: usize = w_range.range.begin + 1;
+                    while (j < w_range.range.end) : (j += 1) {
                         if (keys.items[j - 1].get(key_pos) != keys.items[j].get(key_pos)) {
                             break;
                         }
@@ -278,7 +285,7 @@ const LoudsTrie = struct {
                 }
                 var w_next = w_range;
                 w_next.range.key_pos = key_pos;
-                try queue.pushFront(allocator, w_next.range);
+                try queue.pushBack(allocator, w_next.range);
                 try self.louds.append(allocator, 1);
             }
             try self.louds.append(allocator, 0);
@@ -329,6 +336,10 @@ const LoudsTrie = struct {
         return self.config.num_tries;
     }
 
+    fn numNodes(self: LoudsTrie) usize {
+        return (self.louds.size / 2) - 1;
+    }
+
     fn size(self: LoudsTrie) usize {
         return self.terminal_flags.num_1s;
     }
@@ -356,8 +367,8 @@ const WeightedRange = struct {
     range: Range,
     weight: f32 = 0.0,
 
-    fn lessThan(_: void, lhs: WeightedRange, rhs: WeightedRange) bool {
-        return lhs.weight < rhs.weight;
+    fn greaterThan(_: void, lhs: WeightedRange, rhs: WeightedRange) bool {
+        return lhs.weight > rhs.weight;
     }
 };
 
@@ -370,4 +381,66 @@ test "Tiny trie" {
 
     try std.testing.expectEqual(1, trie.numTries());
     try std.testing.expectEqual(4, trie.numKeys());
+    try std.testing.expectEqual(7, trie.numNodes());
+
+    try std.testing.expectEqual(2, keys[0].id);
+    try std.testing.expectEqual(3, keys[1].id);
+    try std.testing.expectEqual(1, keys[2].id);
+    try std.testing.expectEqual(0, keys[3].id);
+    try std.testing.expectEqual(0, keys[4].id);
+}
+
+fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(Key) {
+    var r = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = r.random();
+
+    var keyset: std.ArrayList(Key) = .empty;
+
+    const max_key_len = 16;
+
+    for (0..num_keys) |_| {
+        const length = random.uintAtMost(usize, max_key_len);
+        var key = try allocator.alloc(u8, length + 1);
+
+        for (0..length) |j| {
+            key[j] = '0' + random.uintAtMost(u8, 9);
+        }
+        key[length] = 0;
+        try keyset.append(allocator, .{ .str = key });
+    }
+
+    return keyset;
+}
+
+fn testTrie(keys: []Key) !void {
+    for (1..5) |depth| {
+        for (keys) |*k| {
+            k.meta.weight = 1.0;
+        }
+        const config: Config = .{ .num_tries = depth };
+        var trie: MarisaTrie = try .init(
+            std.testing.allocator,
+            keys,
+            config,
+        );
+        defer trie.deinit(std.testing.allocator);
+        try std.testing.expectEqual(depth, trie.numTries());
+        try std.testing.expect(trie.numKeys() <= keys.len);
+    }
+}
+
+fn testLookup(trie: *const MarisaTrie, keys: []const Key) !void {
+    _ = trie;
+    _ = keys;
+    // for (0..keys.len) |i| {}
+}
+
+test "Trie" {
+    const allocator = std.testing.allocator;
+    var keyset = try makeTestKeyset(allocator, 1000);
+
+    defer keyset.deinit(allocator);
+    defer for (keyset.items) |k| allocator.free(k.str);
+
+    try testTrie(keyset.items);
 }
