@@ -259,6 +259,69 @@ pub const BitVector = struct {
         return offset;
     }
 
+    fn select1(self: *BitVector, i: usize) usize {
+        std.debug.assert(self.select1s.items.len > 0);
+        std.debug.assert(i < self.num_1s);
+
+        const select_id = i / 512;
+        std.debug.assert((select_id + 1) < self.select1s.items.len);
+        if ((i % 512) == 0) {
+            return self.select1s.items[select_id];
+        }
+
+        var begin = self.select1s.items[select_id] / 512;
+        var end = (self.select1s.items[select_id + 1] + 511) / 512;
+        if (begin + 10 >= end) {
+            while (i >= self.ranks.items[begin + 1].abs) {
+                begin += 1;
+            }
+        } else {
+            while (begin + 1 < end) {
+                const middle = (begin + end) / 2;
+                if (i < self.ranks.items[middle].abs) {
+                    end = middle;
+                } else {
+                    begin = middle;
+                }
+            }
+        }
+        const rank_id = begin;
+        i -= self.ranks.items[rank_id].abs;
+
+        const rank = &self.ranks.items[rank_id];
+        const unit_id = rank_id * 8;
+        if (i < rank.rel4()) {
+            if (i < rank.rel2()) {
+                if (i >= rank.rel1()) {
+                    unit_id += 1;
+                    i -= rank.rel1();
+                }
+            } else if (i < rank.rel3()) {
+                unit_id += 2;
+                i -= rank.rel2();
+            } else {
+                unit_id += 3;
+                i -= rank.rel3();
+            }
+        } else if (i < rank.rel6()) {
+            if (i < rank.rel5()) {
+                unit_id += 4;
+                i -= rank.rel4();
+            } else {
+                unit_id += 5;
+                i -= rank.rel5();
+            }
+        } else if (i < rank.rel7()) {
+            unit_id += 6;
+            i -= rank.rel6();
+        } else {
+            unit_id += 7;
+            i -= rank.rel7();
+        }
+
+        return select_bit(i, unit_id * 64, self.units.items[unit_id]);
+    }
+
     // fn swap(self: *BitVector, rhs: *BitVector) void {
     //     std.mem.swap(std.ArrayList(Unit), self.units, rhs.units);
     //     std.mem.swap(usize, self.size, rhs.size);

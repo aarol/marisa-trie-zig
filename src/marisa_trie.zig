@@ -3,6 +3,7 @@ const std = @import("std");
 const BitVector = @import("bit_vector.zig").BitVector;
 const Entry = @import("entry.zig").Entry;
 const Tail = @import("tail.zig").Tail;
+const FlatVector = @import("flat_vector.zig");
 
 const NodeOrder = enum {
     label_order,
@@ -117,6 +118,8 @@ const LoudsTrie = struct {
     num_l1_nodes: usize = 0,
     tail: ?*Tail,
     config: Config,
+    extras:
+    next_trie: ?*LoudsTrie,
 
     pub const empty: LoudsTrie = .{
         .louds = BitVector.empty,
@@ -125,6 +128,7 @@ const LoudsTrie = struct {
         .bases = .empty,
         .tail = null,
         .config = .{},
+        .next_trie = null,
     };
     fn init(allocator: std.mem.Allocator, keyset: []Key, config: Config, comptime reverse: bool) !LoudsTrie {
         var trie: LoudsTrie = .empty;
@@ -133,6 +137,8 @@ const LoudsTrie = struct {
 
         return trie;
     }
+
+    // === TRIE BUILDING
 
     fn build_(self: *LoudsTrie, allocator: std.mem.Allocator, keyset: []Key, comptime reverse: bool) !void {
         var keys: std.ArrayList(InternalKey(reverse)) = .empty;
@@ -198,6 +204,11 @@ const LoudsTrie = struct {
 
     fn build_trie(self: *LoudsTrie, allocator: std.mem.Allocator, comptime reverse: bool, keys: *std.ArrayList(InternalKey(reverse)), terminals: *std.ArrayList(u32), trie_id: usize) !void {
         try self.build_current_trie(allocator, false, keys, terminals, trie_id);
+
+        var next_terminals: std.ArrayList(u32) = .empy;
+        if (keys.items.len > 0) {
+            try self.build_next_trie(allocator, true, keys, &next_terminals, config, trie_id);
+        }
     }
 
     fn build_current_trie(self: *LoudsTrie, allocator: std.mem.Allocator, comptime reverse: bool, keys: *std.ArrayList(InternalKey(reverse)), terminals: *std.ArrayList(u32), trie_id: usize) !void {
@@ -321,6 +332,7 @@ const LoudsTrie = struct {
         next_trie.* = empty;
         next_trie.config = self.config;
         next_trie.build_trie(allocator, true, reverse_keys, terminals, trie_id + 1);
+        self.next_trie = next_trie;
     }
 
     fn build_terminals(allocator: std.mem.Allocator, comptime reverse: bool, keys: []InternalKey(reverse)) !std.ArrayList(u32) {
@@ -331,6 +343,8 @@ const LoudsTrie = struct {
         }
         return temp;
     }
+
+    // === BASIC PROPERTIES
 
     fn numTries(self: LoudsTrie) usize {
         return self.config.num_tries;
@@ -344,12 +358,33 @@ const LoudsTrie = struct {
         return self.terminal_flags.num_1s;
     }
 
+    // === SEARCH OPERATIONS
+
+    fn reverse_lookup(self: *LoudsTrie, id: usize) ?[]u8 {
+        var node_id = self.terminal_flags.select1(id);
+
+        if (node_id == 0) {
+            return null;
+        }
+
+        while (true) {
+            if (self.link_flags.get(node_id)) {
+                // const prev_key_pos = ;
+            }
+        }
+    }
+
+    fn get_link(self: *LoudsTrie, node_id: usize) usize {
+        self.bases.items[node_id] | (self.extras)
+    }
+
     fn deinit(self: *LoudsTrie, allocator: std.mem.Allocator) void {
         self.bases.deinit(allocator);
         self.link_flags.deinit(allocator);
         self.terminal_flags.deinit(allocator);
         self.louds.deinit(allocator);
         if (self.tail) |tail| tail.deinit(allocator);
+        if (self.next_trie) |trie| trie.deinit(allocator);
     }
 };
 
