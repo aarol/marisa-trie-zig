@@ -35,10 +35,10 @@ pub const BitVector = struct {
         self.size += 1;
     }
 
-    pub fn get(self: *Self, i: usize) u1 {
+    pub fn get(self: Self, i: usize) u1 {
         std.debug.assert(i < self.size);
 
-        return self.units[i / WordSize] & (1 << (i % WordSize)) != 0;
+        return @intFromBool(self.units.items[i / WordSize] & (@as(usize, 1) << @intCast(i % WordSize)) != 0);
     }
 
     pub fn build(self: *BitVector, allocator: std.mem.Allocator, enables_select0: bool, enables_select1: bool) !void {
@@ -259,7 +259,8 @@ pub const BitVector = struct {
         return offset;
     }
 
-    fn select1(self: *BitVector, i: usize) usize {
+    pub fn select1(self: *BitVector, i_: usize) usize {
+        var i = i_;
         std.debug.assert(self.select1s.items.len > 0);
         std.debug.assert(i < self.num_1s);
 
@@ -289,7 +290,7 @@ pub const BitVector = struct {
         i -= self.ranks.items[rank_id].abs;
 
         const rank = &self.ranks.items[rank_id];
-        const unit_id = rank_id * 8;
+        var unit_id = rank_id * 8;
         if (i < rank.rel4()) {
             if (i < rank.rel2()) {
                 if (i >= rank.rel1()) {

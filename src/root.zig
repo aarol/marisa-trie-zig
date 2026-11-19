@@ -4,5 +4,7 @@ const trie = @import("marisa_trie.zig");
 const Io = std.Io;
 
 pub const Trie = trie.MarisaTrie;
-pub const Key = trie.Key;
+pub const Key = @import("key.zig").Key;
+pub const Agent = @import("agent.zig").Agent;
+pub const State = @import("agent.zig").State;
 pub const Config = trie.Config;

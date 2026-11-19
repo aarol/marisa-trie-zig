@@ -2,14 +2,15 @@ const std = @import("std");
 
 const BitVector = @import("bit_vector.zig").BitVector;
 const Entry = @import("entry.zig").Entry;
+const Agent = @import("agent.zig").Agent;
 
 /// Packs all tail strings into a compact byte buffer, merging suffixes
 pub const Tail = struct {
     buf: std.ArrayList(u8),
     end_flags: BitVector,
 
-    pub fn init(allocator: std.mem.Allocator, entries: []Entry, offsets: []u32) !Tail {
-        std.debug.assert(entries.len == offsets.len);
+    /// Returns tail and a vector of offsets
+    pub fn init(allocator: std.mem.Allocator, entries: []Entry) !struct { Tail, std.ArrayList(u32) } {
         //TODO: binary tail mode?
         for (entries, 0..) |*entry, i| {
             entry.id = i;
@@ -17,6 +18,8 @@ pub const Tail = struct {
         std.mem.sort(Entry, entries, {}, Entry.lessThanAlpha);
 
         var buf: std.ArrayList(u8) = .empty;
+        var offsets: std.ArrayList(u32) = .empty;
+        try offsets.resize(allocator, entries.len);
 
         var dummy: Entry = .{ .str = "" };
         var last: *const Entry = &dummy;
@@ -31,9 +34,9 @@ pub const Tail = struct {
             }
 
             if ((match == current.length()) and (last.length() != 0)) {
-                offsets[current.id] = @intCast(offsets[last.id] + last.length() - match);
+                offsets.items[current.id] = @intCast(offsets.items[last.id] + last.length() - match);
             } else {
-                offsets[current.id] = @intCast(buf.items.len);
+                offsets.items[current.id] = @intCast(buf.items.len);
                 for (1..current.length() + 1) |j| {
                     try buf.append(allocator, current.get(current.length() - j));
                 }
@@ -45,7 +48,7 @@ pub const Tail = struct {
         }
         try buf.shrinkToLen(allocator);
 
-        return .{ .buf = buf, .end_flags = .empty };
+        return .{ .{ .buf = buf, .end_flags = .empty }, offsets };
     }
 
     pub fn get(self: Tail, i: usize) [:0]const u8 {
@@ -65,6 +68,23 @@ pub const Tail = struct {
     pub fn io_size(self: Tail) usize {
         const buf_size = @sizeOf(u64) + ((self.total_size() + 7) & ~@as(usize, 0x07));
         return buf_size;
+    }
+
+    pub fn restore(self: Tail, agent: *Agent, offset_: usize) !void {
+        var offset = offset_;
+        std.debug.assert(self.buf.items.len > 0);
+
+        var state = agent.state.?;
+        if (self.end_flags.size == 0) {
+            const len = std.mem.findSentinel(u8, 0, @ptrCast(self.buf.items[offset..])); // TODO: fix these casts
+            try state.key_buf.appendSlice(self.buf.items[offset .. offset + len]);
+        } else {
+            while (true) : (offset += 1) {
+                try state.key_buf.append(self.buf.items[offset]);
+
+                if (self.end_flags.get(offset) == 0) break;
+            }
+        }
     }
 
     pub fn deinit(self: *Tail, allocator: std.mem.Allocator) void {

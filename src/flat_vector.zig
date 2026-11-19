@@ -136,3 +136,25 @@ test "FlatVector" {
 
     vec.deinit(allocator);
 }
+
+test "FlatVector random numbers" {
+    const allocator = std.testing.allocator;
+    const expectEqual = std.testing.expectEqual;
+
+    var values: std.ArrayList(u32) = .empty;
+    defer values.deinit(allocator);
+
+    var r = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = r.random();
+    for (0..10000) |_| {
+        try values.append(allocator, random.int(u32));
+    }
+
+    var vec: FlatVector = try .init(allocator, values.items);
+    defer vec.deinit(allocator);
+
+    try expectEqual(values.items.len, vec.size);
+    for (0..10000) |i| {
+        try expectEqual(values.items[i], vec.get(i));
+    }
+}
