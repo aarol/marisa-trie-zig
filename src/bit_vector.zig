@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const Mapper = @import("mapper.zig").Mapper;
+
 pub const BitVector = struct {
     const Unit = u64;
     const WordSize = @bitSizeOf(Unit);
@@ -33,6 +35,10 @@ pub const BitVector = struct {
             self.num_1s += 1;
         }
         self.size += 1;
+    }
+
+    pub fn map(mapper: *Mapper) void {
+        
     }
 
     pub fn get(self: Self, i: usize) u1 {
@@ -76,27 +82,21 @@ pub const BitVector = struct {
                     },
                     2 => {
                         self.ranks.items[rank_id].set_rel2(@intCast(num_1s - self.ranks.items[rank_id].abs));
-                        break;
                     },
                     3 => {
                         self.ranks.items[rank_id].set_rel3(@intCast(num_1s - self.ranks.items[rank_id].abs));
-                        break;
                     },
                     4 => {
                         self.ranks.items[rank_id].set_rel4(@intCast(num_1s - self.ranks.items[rank_id].abs));
-                        break;
                     },
                     5 => {
                         self.ranks.items[rank_id].set_rel5(@intCast(num_1s - self.ranks.items[rank_id].abs));
-                        break;
                     },
                     6 => {
                         self.ranks.items[rank_id].set_rel6(@intCast(num_1s - self.ranks.items[rank_id].abs));
-                        break;
                     },
                     7 => {
                         self.ranks.items[rank_id].set_rel7(@intCast(num_1s - self.ranks.items[rank_id].abs));
-                        break;
                     },
                     else => unreachable,
                 }
@@ -167,7 +167,7 @@ pub const BitVector = struct {
                 6 => {
                     self.ranks.items[rank_id].set_rel7(@intCast(num_1s - self.ranks.items[rank_id].abs));
                 },
-                else => unreachable,
+                else => {},
             }
         }
 
@@ -321,6 +321,69 @@ pub const BitVector = struct {
         }
 
         return select_bit(i, unit_id * 64, self.units.items[unit_id]);
+    }
+
+    pub fn select0(self: *BitVector, i_: usize) usize {
+        var i = i_;
+        std.debug.assert(self.select0s.items.len > 0);
+        std.debug.assert(i < (self.size - self.num_1s));
+
+        const select_id = i / 512;
+        std.debug.assert((select_id + 1) < self.select0s.items.len);
+        if ((i % 512) == 0) {
+            return self.select0s.items[select_id];
+        }
+        var begin = self.select0s.items[select_id] / 512;
+        var end = (self.select0s.items[select_id + 1] + 511) / 512;
+        if (begin + 10 >= end) {
+            while (i >= ((begin + 1) * 512) - self.ranks.items[begin + 1].abs) {
+                begin += 1;
+            }
+        } else {
+            while (begin + 1 < end) {
+                const middle = (begin + end) / 2;
+                if (i < (middle * 512) - self.ranks.items[middle].abs) {
+                    end = middle;
+                } else {
+                    begin = middle;
+                }
+            }
+        }
+        const rank_id = begin;
+        i -= (rank_id * 512) - self.ranks.items[rank_id].abs;
+
+        const rank = &self.ranks.items[rank_id];
+        var unit_id = rank_id * 8;
+        if (i < 256 - rank.rel4()) {
+            if (i < 128 - rank.rel2()) {
+                if (i >= 64 - rank.rel1()) {
+                    unit_id += 1;
+                    i -= 64 - rank.rel1();
+                }
+            } else if (i < 192 - rank.rel3()) {
+                unit_id += 2;
+                i -= 128 - rank.rel2();
+            } else {
+                unit_id += 3;
+                i -= 192 - rank.rel3();
+            }
+        } else if (i < 384 - rank.rel6()) {
+            if (i < 320 - rank.rel5()) {
+                unit_id += 4;
+                i -= 256 - rank.rel4();
+            } else {
+                unit_id += 5;
+                i -= 320 - rank.rel5();
+            }
+        } else if (i < 448 - rank.rel7()) {
+            unit_id += 6;
+            i -= 384 - rank.rel6();
+        } else {
+            unit_id += 7;
+            i -= 448 - rank.rel7();
+        }
+
+        return select_bit(i, unit_id * 64, ~self.units.items[unit_id]);
     }
 
     // fn swap(self: *BitVector, rhs: *BitVector) void {

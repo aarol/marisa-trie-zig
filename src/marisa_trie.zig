@@ -5,6 +5,7 @@ const Entry = @import("entry.zig").Entry;
 const Tail = @import("tail.zig").Tail;
 const Key = @import("key.zig").Key;
 const Agent = @import("agent.zig").Agent;
+const State = @import("agent.zig").State;
 const FlatVector = @import("flat_vector.zig").FlatVector;
 
 const NodeOrder = enum {
@@ -37,7 +38,10 @@ pub const MarisaTrie = struct {
         return self.trie.numNodes();
     }
 
-    /// Caller is responsible for freeing the returned slice.
+    pub fn lookup(self: *MarisaTrie, agent: *Agent) !bool {
+        return self.trie.lookup(agent);
+    }
+
     pub fn reverseLookup(self: *MarisaTrie, agent: *Agent) !void {
         try self.trie.reverseLookup(agent);
     }
@@ -128,6 +132,9 @@ const LoudsTrie = struct {
         .extras = null,
         .next_trie = null,
     };
+
+    const InvalidLinkId: usize = std.math.maxInt(u32);
+
     fn init(allocator: std.mem.Allocator, keyset: []Key, config: Config) !LoudsTrie {
         var trie: LoudsTrie = .empty;
         trie.config = config;
@@ -145,7 +152,7 @@ const LoudsTrie = struct {
 
         for (keyset, 0..) |k, i| {
             keys.items[i].str = k.str;
-            keys.items[i].meta.weight = k.meta.weight;
+            keys.items[i].meta.weight = k.weight;
         }
 
         var terminals: std.ArrayList(u32) = .empty;
@@ -335,30 +342,27 @@ const LoudsTrie = struct {
                 entries.items[i] = .{ .str = @ptrCast(keys.items[i].str) };
             }
             const result = try Tail.init(allocator, entries.items);
-            self.tail = result.@"0";
-            terminals.* = result.@"1";
+            self.tail = result.tail;
+            terminals.* = result.offsets;
             return;
-        }
-
-        var reverse_keys: std.ArrayList(internal.ReverseKey) = .empty;
-        defer reverse_keys.deinit(allocator);
-        if (KeyT == internal.ReverseKey) {
-            reverse_keys = keys.*;
-        } else {
-            var rev: std.ArrayList(internal.ReverseKey) = .empty;
-            try rev.resize(allocator, keys.items.len);
-            for (0..keys.items.len) |i| {
-                rev.items[i].str = keys.items[i].str;
-                rev.items[i].meta.weight = keys.items[i].meta.weight;
-            }
-            reverse_keys = rev;
-            keys.deinit(allocator);
         }
 
         var next_trie = try allocator.create(LoudsTrie);
         next_trie.* = empty;
         next_trie.config = self.config;
-        try next_trie.build_trie(internal.ReverseKey, allocator, &reverse_keys, terminals, trie_id + 1);
+
+        if (KeyT == internal.ReverseKey) {
+            try next_trie.build_trie(KeyT, allocator, keys, terminals, trie_id + 1);
+        } else {
+            var reverse_keys: std.ArrayList(internal.ReverseKey) = .empty;
+            defer reverse_keys.deinit(allocator);
+            try reverse_keys.resize(allocator, keys.items.len);
+            for (0..keys.items.len) |i| {
+                reverse_keys.items[i].str = keys.items[i].str;
+                reverse_keys.items[i].meta.weight = keys.items[i].meta.weight;
+            }
+            try next_trie.build_trie(internal.ReverseKey, allocator, &reverse_keys, terminals, trie_id + 1);
+        }
         self.next_trie = next_trie;
     }
 
@@ -387,6 +391,26 @@ const LoudsTrie = struct {
 
     // === SEARCH OPERATIONS
 
+    fn lookup(self: *LoudsTrie, agent: *Agent) !bool {
+        std.debug.assert(agent.state != null);
+
+        var state = agent.state.?;
+        state.lookupInit();
+
+        while (state.query_pos < agent.query.str.len) {
+            if (!self.findChild(agent)) {
+                return false;
+            }
+        }
+        if (self.terminal_flags.get(state.node_id) == 0) {
+            return false;
+        }
+
+        agent.key.str = agent.query.str;
+        agent.key.id = self.terminal_flags.rank1(state.node_id);
+        return true;
+    }
+
     fn reverseLookup(self: *LoudsTrie, agent: *Agent) !void {
         std.debug.assert(agent.state != null);
         std.debug.assert(agent.query.id < self.size());
@@ -406,7 +430,6 @@ const LoudsTrie = struct {
             if (self.link_flags.get(state.node_id) == 1) {
                 const prev_key_len = state.key_buf.items.len;
                 try self.restore(agent, self.get_link(state.node_id));
-                std.debug.print("{s}\n", .{state.key_buf.items});
                 std.mem.reverse(u8, state.key_buf.items[prev_key_len..]);
             } else {
                 try state.key_buf.append(self.bases.items[state.node_id]);
@@ -421,16 +444,122 @@ const LoudsTrie = struct {
         }
     }
 
-    fn restore(self: *LoudsTrie, agent: *Agent, link: usize) !void {
+    fn restore(self: *LoudsTrie, agent: *Agent, link: usize) std.mem.Allocator.Error!void {
         if (self.next_trie) |next| {
-            try next.restore(agent, link);
+            try next.restore_(agent, link);
         } else {
             try self.tail.?.restore(agent, link);
         }
     }
 
+    fn restore_(self: *LoudsTrie, agent: *Agent, node_id_: usize) std.mem.Allocator.Error!void {
+        var node_id = node_id_;
+        std.debug.assert(node_id != 0);
+
+        var state = agent.state.?;
+
+        while (true) {
+            if (self.link_flags.get(node_id) == 1) {
+                try self.restore(agent, self.get_link(node_id));
+            } else {
+                try state.key_buf.append(self.bases.items[node_id]);
+            }
+
+            if (node_id <= self.num_l1_nodes) {
+                return;
+            }
+            node_id = self.louds.select1(node_id) - node_id - 1;
+        }
+    }
+
     fn get_link(self: *LoudsTrie, node_id: usize) usize {
         return self.bases.items[node_id] | (self.extras.?.get(self.link_flags.rank1(node_id)) * 256);
+    }
+
+    fn get_link_with_link_id(self: *LoudsTrie, node_id: usize, link_id: usize) usize {
+        return self.bases.items[node_id] | (self.extras.?.get(link_id) * 256);
+    }
+
+    fn findChild(self: *LoudsTrie, agent: *Agent) bool {
+        std.debug.assert(agent.state.?.query_pos < agent.query.str.len);
+
+        var state = agent.state.?;
+
+        // TODO: cache?
+
+        var louds_pos = self.louds.select0(state.node_id) + 1;
+        if (self.louds.get(louds_pos) == 0) {
+            return false;
+        }
+        state.node_id = @intCast(louds_pos - state.node_id - 1);
+        var link_id = InvalidLinkId;
+        while (true) {
+            if (self.link_flags.get(state.node_id) == 1) {
+                link_id = self.updateLinkId(link_id, state.node_id);
+                const prev_query_pos = state.query_pos;
+                if (self.match(agent, self.get_link_with_link_id(state.node_id, link_id))) {
+                    return true;
+                }
+                if (state.query_pos != prev_query_pos) {
+                    return false;
+                }
+            } else if (self.bases.items[state.node_id] ==
+                @as(u8, @intCast(agent.query.str[state.query_pos])))
+            {
+                state.query_pos += 1;
+                return true;
+            }
+
+            state.node_id += 1;
+            louds_pos += 1;
+
+            if (self.louds.get(louds_pos) == 0) break;
+        }
+        return false;
+    }
+
+    fn match(self: *LoudsTrie, agent: *Agent, link: usize) bool {
+        if (self.next_trie) |trie| {
+            return trie.match_(agent, link);
+        }
+        return self.tail.?.match(agent, link);
+    }
+
+    fn match_(self: *LoudsTrie, agent: *Agent, node_id_: usize) bool {
+        var node_id = node_id_;
+        std.debug.assert(agent.state != null and agent.state.?.query_pos < agent.query.str.len);
+        std.debug.assert(node_id != 0);
+
+        var state = agent.state.?;
+        while (true) {
+            // TODO: cache?
+
+            if (self.link_flags.get(node_id) == 1) {
+                if (self.next_trie != null) {
+                    if (!self.match(agent, self.get_link(node_id))) {
+                        return false;
+                    }
+                } else if (!self.tail.?.match(agent, self.get_link(node_id))) {
+                    return false;
+                }
+            } else if (self.bases.items[node_id] == agent.query.str[state.query_pos]) {
+                state.query_pos += 1;
+            } else {
+                return false;
+            }
+
+            if (node_id <= self.num_l1_nodes) {
+                return true;
+            }
+            if (state.query_pos >= agent.query.str.len) {
+                return false;
+            }
+            node_id = self.louds.select1(node_id) - node_id - 1;
+        }
+    }
+
+    fn updateLinkId(self: *LoudsTrie, link_id: usize, node_id: usize) usize {
+        return if (link_id == InvalidLinkId) self.link_flags.rank1(node_id) else link_id + 1;
     }
 
     fn deinit(self: *LoudsTrie, allocator: std.mem.Allocator) void {
@@ -439,7 +568,10 @@ const LoudsTrie = struct {
         self.terminal_flags.deinit(allocator);
         self.louds.deinit(allocator);
         if (self.tail) |*tail| tail.deinit(allocator);
-        if (self.next_trie) |trie| trie.deinit(allocator);
+        if (self.next_trie) |trie| {
+            trie.deinit(allocator);
+            allocator.destroy(trie);
+        }
         if (self.extras) |*extras| extras.deinit(allocator);
     }
 };
@@ -491,12 +623,12 @@ fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(
 
     for (0..num_keys) |_| {
         const length = random.uintAtMost(usize, max_key_len);
-        var key = try allocator.alloc(u8, length + 1);
+        var key = try allocator.alloc(u8, length);
 
         for (0..length) |j| {
             key[j] = '0' + random.uintAtMost(u8, 9);
         }
-        key[length] = 0;
+        // key[length] = 0;
         try keyset.append(allocator, .{ .str = key });
     }
 
@@ -506,7 +638,7 @@ fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(
 fn testTrie(keys: []Key) !void {
     for (1..5) |depth| {
         for (keys) |*k| {
-            k.meta.weight = 1.0;
+            k.weight = 1.0;
         }
         const config: Config = .{ .num_tries = depth };
         var trie: MarisaTrie = try .init(
@@ -517,13 +649,26 @@ fn testTrie(keys: []Key) !void {
         defer trie.deinit(std.testing.allocator);
         try std.testing.expectEqual(depth, trie.numTries());
         try std.testing.expect(trie.numKeys() <= keys.len);
+
+        try testLookup(&trie, keys);
     }
 }
 
-fn testLookup(trie: *const MarisaTrie, keys: []const Key) !void {
-    _ = trie;
-    _ = keys;
-    // for (0..keys.len) |i| {}
+fn testLookup(trie: *MarisaTrie, keys: []const Key) !void {
+    var agent: Agent = .{};
+    var state: State = .init(std.testing.allocator);
+    defer state.deinit();
+    agent.state = &state;
+    for (keys) |key| {
+        agent.query.str = key.str;
+        try std.testing.expect(try trie.lookup(&agent));
+        try std.testing.expectEqual(key.id, agent.key.id);
+
+        agent.query.id = key.id;
+        try trie.reverseLookup(&agent);
+        try std.testing.expectEqual(key.str.len, agent.key.str.len);
+        try std.testing.expectEqualSlices(u8, key.str, agent.key.str);
+    }
 }
 
 test "Trie" {

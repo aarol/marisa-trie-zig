@@ -2,7 +2,7 @@ const std = @import("std");
 const Key = @import("key.zig").Key;
 
 pub const Query = struct {
-    str: []u8 = "",
+    str: []const u8 = "",
     id: usize = 0,
 };
 

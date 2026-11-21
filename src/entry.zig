@@ -1,5 +1,5 @@
 pub const Entry = struct {
-    str: [:0]const u8,
+    str: []const u8,
     id: usize = 0,
 
     pub fn get(self: Entry, i: usize) u8 {

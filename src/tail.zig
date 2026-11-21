@@ -10,7 +10,7 @@ pub const Tail = struct {
     end_flags: BitVector,
 
     /// Returns tail and a vector of offsets
-    pub fn init(allocator: std.mem.Allocator, entries: []Entry) !struct { Tail, std.ArrayList(u32) } {
+    pub fn init(allocator: std.mem.Allocator, entries: []Entry) !struct { tail: Tail, offsets: std.ArrayList(u32) } {
         //TODO: binary tail mode?
         for (entries, 0..) |*entry, i| {
             entry.id = i;
@@ -28,13 +28,13 @@ pub const Tail = struct {
         while (i > 0) : (i -= 1) {
             var current = &entries[i - 1];
             std.debug.assert(current.length() != 0);
-            var match: usize = 0;
-            while ((match < current.length()) and (match < last.length()) and (last.get(match) == current.get(match))) {
-                match += 1;
+            var match_: usize = 0;
+            while ((match_ < current.length()) and (match_ < last.length()) and (last.get(match_) == current.get(match_))) {
+                match_ += 1;
             }
 
-            if ((match == current.length()) and (last.length() != 0)) {
-                offsets.items[current.id] = @intCast(offsets.items[last.id] + last.length() - match);
+            if ((match_ == current.length()) and (last.length() != 0)) {
+                offsets.items[current.id] = @intCast(offsets.items[last.id] + last.length() - match_);
             } else {
                 offsets.items[current.id] = @intCast(buf.items.len);
                 for (1..current.length() + 1) |j| {
@@ -48,7 +48,7 @@ pub const Tail = struct {
         }
         try buf.shrinkToLen(allocator);
 
-        return .{ .{ .buf = buf, .end_flags = .empty }, offsets };
+        return .{ .tail = .{ .buf = buf, .end_flags = .empty }, .offsets = offsets };
     }
 
     pub fn get(self: Tail, i: usize) [:0]const u8 {
@@ -87,6 +87,43 @@ pub const Tail = struct {
         }
     }
 
+    pub fn match(self: *Tail, agent: *Agent, offset_: usize) bool {
+        std.debug.assert(self.buf.items.len > 0);
+        std.debug.assert(agent.state != null and agent.state.?.query_pos < agent.query.str.len);
+        var offset = offset_;
+
+        var state = agent.state.?;
+        if (self.end_flags.size == 0) {
+            const ptr = self.buf.items.ptr + offset - state.query_pos;
+            while (true) {
+                if (ptr[state.query_pos] != agent.query.str[state.query_pos]) {
+                    return false;
+                }
+                state.query_pos += 1;
+                if (ptr[state.query_pos] == 0) {
+                    return true;
+                }
+                if (state.query_pos >= agent.query.str.len) {
+                    return false;
+                }
+            }
+        }
+
+        while (true) {
+            if (self.buf.items[offset] != agent.query.str[state.query_pos]) {
+                return false;
+            }
+
+            state.query_pos += 1;
+            if (self.end_flags.get(offset) == 1) {
+                return true;
+            }
+            offset += 1;
+            if (state.query_pos >= agent.query.str.len) break;
+        }
+        return false;
+    }
+
     pub fn deinit(self: *Tail, allocator: std.mem.Allocator) void {
         self.buf.deinit(allocator);
         self.end_flags.deinit(allocator);
@@ -98,26 +135,30 @@ test "Tail" {
     var entries: std.ArrayList(Entry) = .empty;
     defer entries.deinit(allocator);
 
-    var offsets: std.ArrayList(u32) = try .initCapacity(allocator, entries.items.len);
-    defer offsets.deinit(allocator);
-    var tail: Tail = try .init(allocator, entries.items, offsets.items);
+    {
+        var res = try Tail.init(allocator, entries.items);
+        defer res.offsets.deinit(allocator);
+        defer res.tail.deinit(allocator);
 
-    try std.testing.expectEqual(tail.size(), 0);
-    try std.testing.expectEqual(tail.total_size(), tail.size());
-    try std.testing.expectEqual(offsets.items.len, 0);
-
+        try std.testing.expectEqual(res.tail.size(), 0);
+        try std.testing.expectEqual(res.tail.total_size(), res.tail.size());
+        try std.testing.expectEqual(res.offsets.items.len, 0);
+    }
     try entries.append(allocator, .{ .str = "X" });
-    try offsets.resize(allocator, entries.items.len);
-    tail.deinit(allocator);
-    tail = try Tail.init(allocator, entries.items, offsets.items);
 
-    try std.testing.expectEqual(tail.size(), 2);
-    try std.testing.expectEqual(tail.total_size(), tail.size());
+    {
+        var res = try Tail.init(allocator, entries.items);
+        defer res.offsets.deinit(allocator);
+        defer res.tail.deinit(allocator);
 
-    try std.testing.expectEqual(offsets.items.len, entries.items.len);
-    try std.testing.expectEqual(offsets.items[0], 0);
-    try std.testing.expectEqual(tail.get(offsets.items[0])[0], 'X');
-    try std.testing.expectEqual(tail.get(offsets.items[0] + 1)[0], 0);
+        try std.testing.expectEqual(res.tail.size(), 2);
+        try std.testing.expectEqual(res.tail.total_size(), res.tail.size());
+
+        try std.testing.expectEqual(res.offsets.items.len, entries.items.len);
+        try std.testing.expectEqual(res.offsets.items[0], 0);
+        try std.testing.expectEqual(res.tail.get(res.offsets.items[0])[0], 'X');
+        try std.testing.expectEqual(res.tail.get(res.offsets.items[0] + 1)[0], 0);
+    }
 
     entries.clearRetainingCapacity();
     try entries.append(allocator, .{ .str = "abc" });
@@ -127,17 +168,18 @@ test "Tail" {
     try entries.append(allocator, .{ .str = "ABC" });
     try entries.append(allocator, .{ .str = "AB" });
 
-    try offsets.resize(allocator, entries.items.len);
-    tail.deinit(allocator);
-    tail = try Tail.init(allocator, entries.items, offsets.items);
+    {
+        var res = try Tail.init(allocator, entries.items);
+        defer res.offsets.deinit(allocator);
+        defer res.tail.deinit(allocator);
 
-    std.mem.sort(Entry, entries.items, {}, Entry.lessThanId);
+        std.mem.sort(Entry, entries.items, {}, Entry.lessThanId);
 
-    try std.testing.expectEqual(tail.size(), 11);
-    try std.testing.expectEqual(offsets.items.len, entries.items.len);
-    for (0..entries.items.len) |i| {
-        const slice = tail.get(offsets.items[i]);
-        try std.testing.expectEqualSentinel(u8, 0, entries.items[i].str, slice);
+        try std.testing.expectEqual(res.tail.size(), 11);
+        try std.testing.expectEqual(res.offsets.items.len, entries.items.len);
+        for (0..entries.items.len) |i| {
+            const slice = res.tail.get(res.offsets.items[i]);
+            try std.testing.expectEqualSentinel(u8, 0, @ptrCast(entries.items[i].str), slice);
+        }
     }
-    tail.deinit(allocator);
 }

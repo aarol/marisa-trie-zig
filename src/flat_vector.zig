@@ -62,11 +62,12 @@ pub const FlatVector = struct {
 
         const units = self.units.items;
         if ((unit_offset + self.value_size) <= WordSize) {
-            return @intCast((units[unit_id] >> @intCast(unit_offset)) & self.mask);
+            const mask_u64: u64 = @intCast(self.mask);
+            return @intCast((units[unit_id] >> @intCast(unit_offset)) & mask_u64);
         }
-        const a: u32 = @intCast(units[unit_id] >> @intCast(unit_offset));
-        const b: u32 = @intCast(units[unit_id + 1] << @intCast(WordSize - unit_offset));
-        return (a | b) & self.mask;
+        const a: u64 = units[unit_id] >> @intCast(unit_offset);
+        const b: u64 = units[unit_id + 1] << @intCast(WordSize - unit_offset);
+        return @intCast((a | b) & self.mask);
     }
 
     fn set(self: *Self, i: usize, value: u32) void {
@@ -82,7 +83,7 @@ pub const FlatVector = struct {
         units[unit_id] |= (@as(Unit, @intCast(value & self.mask)) << @intCast(unit_offset));
         if ((unit_offset + self.value_size) > WordSize) {
             units[unit_id + 1] &= ~(@as(Unit, @intCast(self.mask)) >> @intCast(WordSize - unit_offset));
-            units[unit_id + 1] |= @as(Unit, @intCast(self.mask)) >> @intCast(WordSize - unit_offset);
+            units[unit_id + 1] |= @as(Unit, @intCast(value & self.mask)) >> @intCast(WordSize - unit_offset);
         }
     }
 
