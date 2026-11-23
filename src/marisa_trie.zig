@@ -10,14 +10,26 @@ const FlatVector = @import("flat_vector.zig").FlatVector;
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
 
-const NodeOrder = enum {
+const NodeOrder = enum(u8) {
     label_order,
     weight_order,
 };
 
 pub const Config = struct {
     node_order: NodeOrder = NodeOrder.weight_order,
-    num_tries: usize = 3,
+    num_tries: u8 = 3,
+
+    fn map(mapper: *Mapper) Config {
+        const node_order = mapper.map(u8);
+        const num_tries = mapper.map(u8);
+
+        return .{ .node_order = @fromBackingInt(node_order), .num_tries = num_tries };
+    }
+
+    fn write(self: Config, writer: *Writer) !void {
+        try writer.writeInt(u8, @backingInt(self.node_order));
+        try writer.writeInt(u8, self.num_tries);
+    }
 };
 
 pub const MarisaTrie = struct {
@@ -173,7 +185,7 @@ const LoudsTrie = struct {
         }
 
         trie.num_l1_nodes = mapper.map(u32);
-        // todo: config
+        trie.config = Config.map(mapper);
         return trie;
     }
 
@@ -189,6 +201,7 @@ const LoudsTrie = struct {
             try trie.write(writer);
         }
         try writer.writeInt(u32, @intCast(self.num_l1_nodes));
+        try self.config.write(writer);
     }
 
     // === TRIE BUILDING
