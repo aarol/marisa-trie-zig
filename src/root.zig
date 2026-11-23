@@ -8,3 +8,4 @@ pub const Key = @import("key.zig").Key;
 pub const Agent = @import("agent.zig").Agent;
 pub const State = @import("agent.zig").State;
 pub const Config = trie.Config;
+pub const Mapper = @import("mapper.zig").Mapper;

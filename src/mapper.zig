@@ -2,6 +2,7 @@ const std = @import("std");
 
 pub const Mapper = struct {
     mmap: std.Io.File.MemoryMap,
+    ptr: [*]u8 align(1),
     avail: u64,
 
     pub fn open(io: std.Io, file: std.Io.File) !Mapper {
@@ -13,29 +14,33 @@ pub const Mapper = struct {
         });
         try mmap.read(io);
 
-        return .{ .mmap = mmap, .avail = file_size };
+        return .{ .mmap = mmap, .avail = file_size, .ptr = @ptrCast(mmap.memory.ptr) };
     }
-    pub fn map(self: *Mapper, comptime T: type, obj: *T) void {
-        obj.* = @ptrCast(self.mapData(@sizeOf(T)));
+    pub fn map(self: *Mapper, comptime T: type) T {
+        const ptr: *const T = @ptrCast(@alignCast(self.ptr));
+        self.ptr += @sizeOf(T);
+        return ptr.*;
     }
 
-    pub fn mapN(self: *Mapper, comptime T: type, objs: *[]T, num_objs: usize) void {
-        objs.* = @ptrCast(self.mapData(@bitSizeOf(T) * num_objs));
+    pub fn mapN(self: *Mapper, comptime T: type, num_objs: usize) []T {
+        const aligned: [*]align(@alignOf(T)) u8 = @alignCast(self.ptr);
+        const objs: [*]T = @ptrCast(aligned);
+        self.ptr += @sizeOf(T) * num_objs;
+
+        return objs[0..num_objs];
     }
 
     pub fn mapHeader(self: *Mapper) void {
-        var ptr: [*]u8 = null;
-        self.map(u8, &ptr, 16);
+        _ = self.mapN(u8, 16);
     }
 
     pub fn mapVector(self: *Mapper, comptime T: type) std.ArrayList(T) {
-        var total_size: u64 = 0;
-        self.map(u64, &total_size);
+        const total_size = self.map(u64);
+
         std.debug.assert(total_size % @sizeOf(T) == 0);
 
-        const size = total_size / @bitSizeOf(T);
-        var objs: *[]T = undefined;
-        self.map(T, &objs, size);
+        const size = total_size / @sizeOf(T);
+        const objs = self.mapN(T, size);
         self.seek((8 - (total_size % 8)) % 8);
 
         var buf: std.ArrayList(T) = .initBuffer(objs);
@@ -44,15 +49,32 @@ pub const Mapper = struct {
         return buf;
     }
 
-    fn mapData(self: *Mapper, size: usize) [*]u8 {
-        std.debug.assert(size <= self.avail);
-        const data = self.mmap.memory.ptr;
-        self.mmap.memory.ptr += size;
-        self.avail -= size;
-        return data;
+    fn seek(self: *Mapper, size: usize) void {
+        _ = self.mapN(u8, size);
+    }
+};
+
+/// Wraps std.Io.Writer
+pub const Writer = struct {
+    writer: *std.Io.Writer,
+
+    pub fn init(writer: *std.Io.Writer) Writer {
+        return .{ .writer = writer };
     }
 
-    fn seek(self: *Mapper, size: usize) void {
-        _ = self.mapData(size);
+    pub fn writeInt(self: *Writer, comptime T: type, value: T) !void {
+        return self.writer.writeInt(T, value, .native); // TODO: what endianness should we use?
+    }
+
+    pub fn writeArrayList(self: *Writer, comptime T: type, value: std.ArrayList(T)) !void {
+        const total_size: u64 = @intCast(value.items.len * @sizeOf(T));
+        try self.writeInt(u64, total_size);
+
+        const items: [*]u8 = @ptrCast(value.items.ptr);
+        try self.writer.writeAll(items[0..@intCast(total_size)]);
+
+        // Write zero-padding to align to 8 bytes
+        const padding: u64 = (8 - (total_size % 8)) % 8;
+        try self.writer.splatByteAll(0, padding);
     }
 };

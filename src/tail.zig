@@ -3,11 +3,18 @@ const std = @import("std");
 const BitVector = @import("bit_vector.zig").BitVector;
 const Entry = @import("entry.zig").Entry;
 const Agent = @import("agent.zig").Agent;
+const Mapper = @import("mapper.zig").Mapper;
+const Writer = @import("mapper.zig").Writer;
 
 /// Packs all tail strings into a compact byte buffer, merging suffixes
 pub const Tail = struct {
     buf: std.ArrayList(u8),
     end_flags: BitVector,
+
+    pub const empty: Tail = .{
+        .buf = .empty,
+        .end_flags = .empty,
+    };
 
     /// Returns tail and a vector of offsets
     pub fn init(allocator: std.mem.Allocator, entries: []Entry) !struct { tail: Tail, offsets: std.ArrayList(u32) } {
@@ -49,6 +56,17 @@ pub const Tail = struct {
         try buf.shrinkToLen(allocator);
 
         return .{ .tail = .{ .buf = buf, .end_flags = .empty }, .offsets = offsets };
+    }
+
+    pub fn map(mapper: *Mapper) Tail {
+        const buf = mapper.mapVector(u8);
+        const end_flags = BitVector.map(mapper);
+        return .{ .buf = buf, .end_flags = end_flags };
+    }
+
+    pub fn write(self: *Tail, writer: *Writer) !void {
+        try writer.writeArrayList(u8, self.buf);
+        try self.end_flags.write(writer);
     }
 
     pub fn get(self: Tail, i: usize) [:0]const u8 {

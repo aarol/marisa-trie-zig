@@ -2,6 +2,9 @@
 
 const std = @import("std");
 
+const Mapper = @import("mapper.zig").Mapper;
+const Writer = @import("mapper.zig").Writer;
+
 pub const FlatVector = struct {
     const Unit = u64;
     const WordSize = @bitSizeOf(Unit);
@@ -11,6 +14,13 @@ pub const FlatVector = struct {
     value_size: usize,
     mask: u32,
     size: usize,
+
+    pub const empty: Self = .{
+        .units = .empty,
+        .value_size = 0,
+        .mask = 0,
+        .size = 0,
+    };
 
     pub fn init(allocator: std.mem.Allocator, values: []const u32) !FlatVector {
         var max_value = if (values.len > 0) std.mem.max(u32, values) else 0;
@@ -51,6 +61,30 @@ pub const FlatVector = struct {
         }
 
         return self;
+    }
+
+    pub fn map(mapper: *Mapper) FlatVector {
+        const units = mapper.mapVector(Unit);
+        const value_size: u32 = mapper.map(u32);
+
+        std.debug.assert(value_size <= 32);
+
+        const mask: u32 = mapper.map(u32);
+        const size: u64 = mapper.map(u64);
+
+        return .{
+            .units = units,
+            .value_size = value_size,
+            .mask = mask,
+            .size = size,
+        };
+    }
+
+    pub fn write(self: *Self, writer: *Writer) !void {
+        try writer.writeArrayList(Unit, self.units);
+        try writer.writeInt(u32, @intCast(self.value_size));
+        try writer.writeInt(u32, self.mask);
+        try writer.writeInt(u64, self.size);
     }
 
     pub fn get(self: *Self, i: usize) u32 {

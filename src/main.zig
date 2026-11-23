@@ -15,7 +15,9 @@ pub fn main(init: std.process.Init) !void {
                 @panic("arguments: filename, search_word");
             }
             try lookup(init.io, init.gpa, filename.?, search_word.?);
-        } else if (std.mem.eql(u8, arg, "build")) {}
+        } else if (std.mem.eql(u8, arg, "build")) {
+            try build(init.io, init.gpa);
+        }
     } else {
         @panic("Availalbe commands: build, lookup");
     }
@@ -23,38 +25,50 @@ pub fn main(init: std.process.Init) !void {
 
 fn lookup(io: std.Io, gpa: std.mem.Allocator, filename: []const u8, search_word: []const u8) !void {
     const file = try std.Io.Dir.cwd().openFile(io, filename, .{});
+
+    var mapper: marisa.Mapper = try .open(io, file);
+    var trie = marisa.Trie.map(&mapper);
+
+    var agent: marisa.Agent = .{};
+    agent.query.str = search_word;
+    var state: marisa.State = .init(gpa);
+    defer state.deinit();
+    agent.state = &state;
+
+    const found = try trie.lookup(&agent);
+    if (found) {
+        std.debug.print("Found!\n", .{});
+    } else {
+        std.debug.print("Not found\n", .{});
+    }
 }
 
 fn build(io: std.Io, gpa: std.mem.Allocator) !void {
     var keys = std.ArrayList(marisa.Key).empty;
-    defer keys.deinit(init.gpa);
+    defer keys.deinit(gpa);
 
-    const file = try std.Io.Dir.cwd().readFileAlloc(init.io, "enwiki-latest-all-titles-in-ns0", init.gpa, .unlimited);
+    const input = try std.Io.Dir.cwd().readFileAlloc(io, "enwiki-latest-all-titles-in-ns0", gpa, .unlimited);
+    defer gpa.free(input);
 
-    var lines = std.mem.splitScalar(u8, file, '\n');
+    var lines = std.mem.splitScalar(u8, input, '\n');
 
+    var iters: usize = 0;
     while (lines.next()) |line| {
-        try keys.append(init.gpa, .{ .str = line });
+        if (iters > 1000) break;
+        iters += 1;
+        try keys.append(gpa, .{ .str = line });
     }
 
     const config: marisa.Config = .{ .num_tries = 1 };
-    var trie: marisa.Trie = try .init(init.gpa, keys.items, config);
-    defer trie.deinit(init.gpa);
+    var trie: marisa.Trie = try .init(gpa, keys.items, config);
+    defer trie.deinit(gpa);
 
-    for (keys.items, 0..) |key, i| {
-        var agent: marisa.Agent = .{ .query = .{ .id = i } };
-        var state: marisa.State = .init(init.gpa);
-        defer state.deinit();
-        agent.state = &state;
-        try trie.reverseLookup(&agent);
-        std.debug.print("{s} -> {s}\n", .{ key.str, agent.key.str });
-    }
-    for (keys.items) |key| {
-        var agent: marisa.Agent = .{ .query = .{ .str = key.str } };
-        var state: marisa.State = .init(init.gpa);
-        defer state.deinit();
-        agent.state = &state;
-        const found = try trie.lookup(&agent);
-        std.debug.print("lookup({s}) = {}\n", .{ key.str, found });
-    }
+    const file = try std.Io.Dir.cwd().createFile(io, "keyset.dic", .{});
+    defer file.close(io);
+
+    var buf: [4096]u8 = undefined;
+    var writer = file.writer(io, &buf);
+
+    try trie.save(&writer.interface);
+    try writer.flush();
 }

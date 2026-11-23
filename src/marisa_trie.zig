@@ -7,6 +7,8 @@ const Key = @import("key.zig").Key;
 const Agent = @import("agent.zig").Agent;
 const State = @import("agent.zig").State;
 const FlatVector = @import("flat_vector.zig").FlatVector;
+const Mapper = @import("mapper.zig").Mapper;
+const Writer = @import("mapper.zig").Writer;
 
 const NodeOrder = enum {
     label_order,
@@ -24,6 +26,19 @@ pub const MarisaTrie = struct {
     pub fn init(allocator: std.mem.Allocator, keys: []Key, config: Config) !MarisaTrie {
         const trie = try LoudsTrie.init(allocator, keys, config);
         return .{ .trie = trie };
+    }
+
+    pub fn map(mapper: *Mapper) MarisaTrie {
+        mapper.mapHeader();
+        return .{ .trie = LoudsTrie.map(mapper) };
+    }
+
+    pub fn save(self: *MarisaTrie, writer: *std.Io.Writer) !void {
+        // header
+        try writer.writeAll("We love Marisa.\x00");
+
+        var w: Writer = .init(writer);
+        try self.trie.write(&w);
     }
 
     pub fn numTries(self: *MarisaTrie) usize {
@@ -119,7 +134,7 @@ const LoudsTrie = struct {
     num_l1_nodes: usize = 0,
     tail: ?Tail,
     config: Config,
-    extras: ?FlatVector, // TODO: this should not be nullable
+    extras: FlatVector,
     next_trie: ?*LoudsTrie,
 
     pub const empty: LoudsTrie = .{
@@ -129,7 +144,7 @@ const LoudsTrie = struct {
         .bases = .empty,
         .tail = null,
         .config = .{},
-        .extras = null,
+        .extras = .empty,
         .next_trie = null,
     };
 
@@ -141,6 +156,39 @@ const LoudsTrie = struct {
         try trie.build_(allocator, keyset);
 
         return trie;
+    }
+
+    fn map(mapper: *Mapper) LoudsTrie {
+        var trie: LoudsTrie = .empty;
+        trie.louds = BitVector.map(mapper);
+        trie.terminal_flags = BitVector.map(mapper);
+        trie.link_flags = BitVector.map(mapper);
+        trie.bases = mapper.mapVector(u8);
+        trie.extras = FlatVector.map(mapper);
+        trie.tail = Tail.map(mapper);
+
+        if ((trie.link_flags.num_1s != 0) and trie.tail.?.size() == 0) {
+            var next_trie = LoudsTrie.map(mapper);
+            trie.next_trie = &next_trie;
+        }
+
+        trie.num_l1_nodes = mapper.map(u32);
+        // todo: config
+        return trie;
+    }
+
+    fn write(self: *LoudsTrie, writer: *Writer) !void {
+        try self.louds.write(writer);
+        try self.terminal_flags.write(writer);
+        try self.link_flags.write(writer);
+        try writer.writeArrayList(u8, self.bases);
+        try self.extras.write(writer);
+        var empty_tail: Tail = .empty;
+        try (self.tail orelse empty_tail).write(writer);
+        if (self.next_trie) |trie| {
+            try trie.write(writer);
+        }
+        try writer.writeInt(u32, @intCast(self.num_l1_nodes));
     }
 
     // === TRIE BUILDING
@@ -473,11 +521,11 @@ const LoudsTrie = struct {
     }
 
     fn get_link(self: *LoudsTrie, node_id: usize) usize {
-        return self.bases.items[node_id] | (self.extras.?.get(self.link_flags.rank1(node_id)) * 256);
+        return self.bases.items[node_id] | (self.extras.get(self.link_flags.rank1(node_id)) * 256);
     }
 
     fn get_link_with_link_id(self: *LoudsTrie, node_id: usize, link_id: usize) usize {
-        return self.bases.items[node_id] | (self.extras.?.get(link_id) * 256);
+        return self.bases.items[node_id] | (self.extras.get(link_id) * 256);
     }
 
     fn findChild(self: *LoudsTrie, agent: *Agent) bool {
@@ -572,7 +620,7 @@ const LoudsTrie = struct {
             trie.deinit(allocator);
             allocator.destroy(trie);
         }
-        if (self.extras) |*extras| extras.deinit(allocator);
+        self.extras.deinit(allocator);
     }
 };
 
