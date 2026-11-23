@@ -12,6 +12,7 @@ const BuildArgs = struct {
     keyset: []const u8 = "",
     output_file: []const u8 = "",
     num_tries: u8 = 0,
+    label_order: marisa.NodeOrder = .weight_order,
 };
 
 const LookupArgs = struct {
@@ -58,7 +59,12 @@ fn parse_args(args: std.process.Args) !CmdArgs {
             var b: BuildArgs = .{};
             while (args_iter.next()) |arg| {
                 if (eql(u8, "--num-tries", arg)) {
-                    b.num_tries = try std.fmt.parseInt(u8, arg, 10);
+                    const num_arg = try (args_iter.next() orelse error.MissingArgument);
+                    b.num_tries = try std.fmt.parseInt(u8, num_arg, 10);
+                } else if (eql(u8, "--label-order", arg)) {
+                    b.label_order = .label_order;
+                } else if (eql(u8, "--weight-order", arg)) {
+                    b.label_order = .weight_order;
                 } else if (b.keyset.len == 0) {
                     b.keyset = arg;
                 } else if (b.output_file.len == 0) {

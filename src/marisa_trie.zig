@@ -10,7 +10,7 @@ const FlatVector = @import("flat_vector.zig").FlatVector;
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
 
-const NodeOrder = enum(u8) {
+pub const NodeOrder = enum(u8) {
     label_order,
     weight_order,
 };
