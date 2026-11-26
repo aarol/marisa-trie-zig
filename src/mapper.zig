@@ -1,5 +1,6 @@
 const std = @import("std");
 
+/// Abstraction over where bytes are stored. This can be an mmap'd file or just a byte slice.
 pub const Mapper = struct {
     mmap: ?std.Io.File.MemoryMap,
     ptr: [*]u8 align(1),
@@ -21,14 +22,15 @@ pub const Mapper = struct {
         return .{ .mmap = mmap, .avail = file_size, .ptr = @ptrCast(mmap.memory.ptr) };
     }
     pub fn map(self: *Mapper, comptime T: type) T {
+        // Here we need to make sure that ptr actually has the alignment that the type is expecting
         const ptr: *const T = @ptrCast(@alignCast(self.ptr));
         self.ptr += @sizeOf(T);
         return ptr.*;
     }
 
     pub fn mapN(self: *Mapper, comptime T: type, num_objs: usize) []T {
-        const aligned: [*]align(@alignOf(T)) u8 = @alignCast(self.ptr);
-        const objs: [*]T = @ptrCast(aligned);
+        // Here we need to make sure that ptr actually has the alignment that the type is expecting
+        const objs: [*]T = @ptrCast(@alignCast(self.ptr));
         self.ptr += @sizeOf(T) * num_objs;
 
         return objs[0..num_objs];

@@ -121,6 +121,10 @@ pub const FlatVector = struct {
         }
     }
 
+    pub fn ioSize(self: *FlatVector) usize {
+        return self.units.items.len * @sizeOf(Unit);
+    }
+
     pub fn deinit(self: *FlatVector, allocator: std.mem.Allocator) void {
         self.units.deinit(allocator);
     }

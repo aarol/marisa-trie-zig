@@ -408,14 +408,12 @@ pub const BitVector = struct {
         return select_bit(i, unit_id * 64, ~self.units.items[unit_id]);
     }
 
-    // fn swap(self: *BitVector, rhs: *BitVector) void {
-    //     std.mem.swap(std.ArrayList(Unit), self.units, rhs.units);
-    //     std.mem.swap(usize, self.size, rhs.size);
-    //     std.mem.swap(usize, self.num_1s, rhs.num_1s);
-    //     std.mem.swap(std.ArrayList(RankIndex), self.ranks, rhs.ranks);
-    //     std.mem.swap(std.ArrayList(u32), self.select0s, rhs.select0s);
-    //     std.mem.swap(std.ArrayList(u32), self.select1s, rhs.select1s);
-    // }
+    pub fn ioSize(self: *const BitVector) usize {
+        const units_size = self.units.items.len * @sizeOf(Unit);
+        const ranks_size = self.ranks.items.len * @sizeOf(RankIndex);
+        const selects_size = (self.select0s.items.len + self.select1s.items.len) * @sizeOf(u32);
+        return units_size + ranks_size + selects_size;
+    }
 
     pub fn deinit(self: *BitVector, allocator: std.mem.Allocator) void {
         self.units.deinit(allocator);

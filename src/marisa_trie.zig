@@ -71,6 +71,11 @@ pub const MarisaTrie = struct {
         try self.trie.reverseLookup(agent);
     }
 
+    // Outputs a trie size analysis to std.log
+    pub fn sizeReport(self: *MarisaTrie) void {
+        self.trie.sizeReport(1);
+    }
+
     pub fn deinit(self: *MarisaTrie, allocator: std.mem.Allocator) void {
         self.trie.deinit(allocator);
     }
@@ -626,6 +631,27 @@ const LoudsTrie = struct {
 
     fn updateLinkId(self: *LoudsTrie, link_id: usize, node_id: usize) usize {
         return if (link_id == InvalidLinkId) self.link_flags.rank1(node_id) else link_id + 1;
+    }
+
+    fn sizeReport(self: *LoudsTrie, depth: usize) void {
+        std.log.info("Trie #{}", .{depth});
+
+        std.log.info("\tlouds: {} kb", .{self.louds.ioSize() / 1024});
+        std.log.info("\tlink_flags: {} kb", .{self.link_flags.ioSize() / 1024});
+        std.log.info("\tterminal_flags: {} kb", .{self.terminal_flags.ioSize() / 1024});
+        std.log.info("\tbases: {} kb", .{self.bases.items.len / 1024});
+
+        std.log.info("\tnum_l1_nodes: {}", .{self.num_l1_nodes});
+        std.log.info("\textras: {} kb", .{self.extras.ioSize() / 1024});
+
+        if (self.next_trie) |trie| {
+            trie.sizeReport(depth + 1);
+        } else {
+            if (self.tail) |tail| {
+                std.log.info("Tail: ", .{});
+                tail.sizeReport();
+            }
+        }
     }
 
     fn deinit(self: *LoudsTrie, allocator: std.mem.Allocator) void {

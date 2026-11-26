@@ -92,8 +92,9 @@ fn parse_args(args: std.process.Args) !CmdArgs {
 fn lookup(io: std.Io, gpa: std.mem.Allocator, filename: []const u8, search_word: []const u8) !void {
     const file = try std.Io.Dir.cwd().openFile(io, filename, .{});
 
-    var mapper: marisa.Mapper = try .open(io, file);
-    var trie = try marisa.Trie.mapFile(gpa, &mapper);
+    var mapper = try marisa.Mapper.fromFile(io, file);
+    var trie = try marisa.Trie.map(gpa, &mapper);
+    defer trie.deinit(gpa);
 
     var agent: marisa.Agent = .{};
     agent.query.str = search_word;
@@ -107,6 +108,8 @@ fn lookup(io: std.Io, gpa: std.mem.Allocator, filename: []const u8, search_word:
     } else {
         std.debug.print("Not found\n", .{});
     }
+
+    trie.sizeReport();
 }
 
 fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
@@ -118,14 +121,14 @@ fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
 
     var lines = std.mem.splitScalar(u8, input, '\n');
 
-    var iters: usize = 0;
+    // var iters: usize = 0;
     while (lines.next()) |line| {
-        if (iters > 1000) break;
-        iters += 1;
+        // if (iters > 1000) break;
+        // iters += 1;
         try keys.append(gpa, .{ .str = line });
     }
 
-    const config: marisa.Config = .{ .num_tries = 1 };
+    const config: marisa.Config = .{ .num_tries = 3 };
     var trie: marisa.Trie = try .init(gpa, keys.items, config);
     defer trie.deinit(gpa);
 

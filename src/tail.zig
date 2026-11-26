@@ -142,6 +142,11 @@ pub const Tail = struct {
         return false;
     }
 
+    pub fn sizeReport(self: *const Tail) void {
+        std.log.info("\tbuf: {} kb", .{self.buf.items.len / 1024});
+        std.log.info("\tend_flags: {} kb", .{self.end_flags.ioSize() / 1024});
+    }
+
     pub fn deinit(self: *Tail, allocator: std.mem.Allocator) void {
         self.buf.deinit(allocator);
         self.end_flags.deinit(allocator);
