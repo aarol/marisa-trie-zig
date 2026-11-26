@@ -15,20 +15,17 @@ pub const NodeOrder = enum(u8) {
     weight_order,
 };
 
-pub const Config = struct {
+pub const Config = packed struct(u32) {
     node_order: NodeOrder = NodeOrder.weight_order,
     num_tries: u8 = 3,
+    _pad: u16 = 0,
 
     fn map(mapper: *Mapper) Config {
-        const node_order = mapper.map(u8);
-        const num_tries = mapper.map(u8);
-
-        return .{ .node_order = @fromBackingInt(node_order), .num_tries = num_tries };
+        return @bitCast(mapper.map(u32));
     }
 
     fn write(self: Config, writer: *Writer) !void {
-        try writer.writeInt(u8, @backingInt(self.node_order));
-        try writer.writeInt(u8, self.num_tries);
+        try writer.writeInt(u32, @bitCast(self));
     }
 };
 
@@ -40,9 +37,10 @@ pub const MarisaTrie = struct {
         return .{ .trie = trie };
     }
 
-    pub fn map(mapper: *Mapper) MarisaTrie {
+    /// This function requires an allocator to allocate the recursive trie structure.
+    pub fn map(allocator: std.mem.Allocator, mapper: *Mapper) !MarisaTrie {
         mapper.mapHeader();
-        return .{ .trie = LoudsTrie.map(mapper) };
+        return .{ .trie = try LoudsTrie.map(allocator, mapper) };
     }
 
     pub fn save(self: *MarisaTrie, writer: *std.Io.Writer) !void {
@@ -139,6 +137,10 @@ const internal = struct {
 };
 
 const LoudsTrie = struct {
+    // Whether this was mapped from memory or not.
+    // If it is, we must not call any functions that require an allocator
+    // which would be illegal behaviour.
+    fixed: bool,
     louds: BitVector,
     link_flags: BitVector,
     terminal_flags: BitVector,
@@ -150,6 +152,7 @@ const LoudsTrie = struct {
     next_trie: ?*LoudsTrie,
 
     pub const empty: LoudsTrie = .{
+        .fixed = false,
         .louds = BitVector.empty,
         .link_flags = BitVector.empty,
         .terminal_flags = BitVector.empty,
@@ -170,8 +173,9 @@ const LoudsTrie = struct {
         return trie;
     }
 
-    fn map(mapper: *Mapper) LoudsTrie {
+    fn map(allocator: std.mem.Allocator, mapper: *Mapper) !LoudsTrie {
         var trie: LoudsTrie = .empty;
+        trie.fixed = true;
         trie.louds = BitVector.map(mapper);
         trie.terminal_flags = BitVector.map(mapper);
         trie.link_flags = BitVector.map(mapper);
@@ -180,8 +184,9 @@ const LoudsTrie = struct {
         trie.tail = Tail.map(mapper);
 
         if ((trie.link_flags.num_1s != 0) and trie.tail.?.size() == 0) {
-            var next_trie = LoudsTrie.map(mapper);
-            trie.next_trie = &next_trie;
+            const next_trie = try allocator.create(LoudsTrie);
+            next_trie.* = try LoudsTrie.map(allocator, mapper);
+            trie.next_trie = next_trie;
         }
 
         trie.num_l1_nodes = mapper.map(u32);
@@ -624,16 +629,19 @@ const LoudsTrie = struct {
     }
 
     fn deinit(self: *LoudsTrie, allocator: std.mem.Allocator) void {
-        self.bases.deinit(allocator);
-        self.link_flags.deinit(allocator);
-        self.terminal_flags.deinit(allocator);
-        self.louds.deinit(allocator);
-        if (self.tail) |*tail| tail.deinit(allocator);
+        if (!self.fixed) {
+            self.bases.deinit(allocator);
+            self.link_flags.deinit(allocator);
+            self.terminal_flags.deinit(allocator);
+            self.louds.deinit(allocator);
+            if (self.tail) |*tail| tail.deinit(allocator);
+
+            self.extras.deinit(allocator);
+        }
         if (self.next_trie) |trie| {
             trie.deinit(allocator);
             allocator.destroy(trie);
         }
-        self.extras.deinit(allocator);
     }
 };
 
@@ -696,25 +704,6 @@ fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(
     return keyset;
 }
 
-fn testTrie(keys: []Key) !void {
-    for (1..5) |depth| {
-        for (keys) |*k| {
-            k.weight = 1.0;
-        }
-        const config: Config = .{ .num_tries = depth };
-        var trie: MarisaTrie = try .init(
-            std.testing.allocator,
-            keys,
-            config,
-        );
-        defer trie.deinit(std.testing.allocator);
-        try std.testing.expectEqual(depth, trie.numTries());
-        try std.testing.expect(trie.numKeys() <= keys.len);
-
-        try testLookup(&trie, keys);
-    }
-}
-
 fn testLookup(trie: *MarisaTrie, keys: []const Key) !void {
     var agent: Agent = .{};
     var state: State = .init(std.testing.allocator);
@@ -732,12 +721,60 @@ fn testLookup(trie: *MarisaTrie, keys: []const Key) !void {
     }
 }
 
-test "Trie" {
+fn testTrie(trie: *MarisaTrie, keys: []const Key) !void {
+    try testLookup(trie, keys);
+}
+
+test "Trie with different depths" {
     const allocator = std.testing.allocator;
     var keyset = try makeTestKeyset(allocator, 1000);
-
     defer keyset.deinit(allocator);
     defer for (keyset.items) |k| allocator.free(k.str);
 
-    try testTrie(keyset.items);
+    for (1..5) |depth| {
+        for (keyset.items) |*k| {
+            k.weight = 1.0;
+        }
+        const config: Config = .{ .num_tries = @intCast(depth) };
+        var trie: MarisaTrie = try .init(
+            std.testing.allocator,
+            keyset.items,
+            config,
+        );
+        defer trie.deinit(std.testing.allocator);
+        try std.testing.expectEqual(depth, trie.numTries());
+        try std.testing.expect(trie.numKeys() <= keyset.items.len);
+
+        try testTrie(&trie, keyset.items);
+    }
+}
+
+test "Trie save and load " {
+    const allocator = std.testing.allocator;
+    var keyset = try makeTestKeyset(allocator, 1000);
+    defer keyset.deinit(allocator);
+    defer for (keyset.items) |k| allocator.free(k.str);
+
+    const config: Config = .{ .num_tries = 3 };
+    var trie: MarisaTrie = try .init(
+        std.testing.allocator,
+        keyset.items,
+        config,
+    );
+    defer trie.deinit(std.testing.allocator);
+    try std.testing.expectEqual(3, trie.numTries());
+    try std.testing.expect(trie.numKeys() <= keyset.items.len);
+
+    try testTrie(&trie, keyset.items);
+
+    var a_writer = std.Io.Writer.Allocating.init(allocator);
+    defer a_writer.deinit();
+
+    try trie.save(&a_writer.writer);
+
+    var mapper = Mapper.fromBytes(a_writer.written());
+    var mapped_trie = try MarisaTrie.map(allocator, &mapper);
+    defer mapped_trie.deinit(allocator);
+
+    try testTrie(&mapped_trie, keyset.items);
 }

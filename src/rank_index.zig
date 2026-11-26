@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const RankIndex = packed struct {
+pub const RankIndex = extern struct {
     abs: u32 = 0,
     rel_lo: u32,
     rel_hi: u32,

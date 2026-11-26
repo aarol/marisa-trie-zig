@@ -93,7 +93,7 @@ fn lookup(io: std.Io, gpa: std.mem.Allocator, filename: []const u8, search_word:
     const file = try std.Io.Dir.cwd().openFile(io, filename, .{});
 
     var mapper: marisa.Mapper = try .open(io, file);
-    var trie = marisa.Trie.map(&mapper);
+    var trie = try marisa.Trie.mapFile(gpa, &mapper);
 
     var agent: marisa.Agent = .{};
     agent.query.str = search_word;

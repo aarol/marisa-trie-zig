@@ -1,11 +1,15 @@
 const std = @import("std");
 
 pub const Mapper = struct {
-    mmap: std.Io.File.MemoryMap,
+    mmap: ?std.Io.File.MemoryMap,
     ptr: [*]u8 align(1),
     avail: u64,
 
-    pub fn open(io: std.Io, file: std.Io.File) !Mapper {
+    pub fn fromBytes(bytes: []u8) Mapper {
+        return .{ .mmap = null, .ptr = @ptrCast(bytes.ptr), .avail = @intCast(bytes.len) };
+    }
+
+    pub fn fromFile(io: std.Io, file: std.Io.File) !Mapper {
         const file_size = (try file.stat(io)).size;
 
         var mmap = try file.createMemoryMap(io, .{
@@ -51,6 +55,12 @@ pub const Mapper = struct {
 
     fn seek(self: *Mapper, size: usize) void {
         _ = self.mapN(u8, size);
+    }
+
+    fn deinit(self: *Mapper, io: std.Io) void {
+        if (self.mmap) |mmap| {
+            mmap.destroy(io);
+        }
     }
 };
 
