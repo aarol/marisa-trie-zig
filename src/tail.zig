@@ -100,12 +100,12 @@ pub const Tail = struct {
             while (true) : (offset += 1) {
                 try state.key_buf.append(self.buf.items[offset]);
 
-                if (self.end_flags.get(offset) == 0) break;
+                if (self.end_flags.get(offset) == 1) break;
             }
         }
     }
 
-    pub fn match(self: *Tail, agent: *Agent, offset_: usize) bool {
+    pub fn match(self: *const Tail, agent: *Agent, offset_: usize) bool {
         std.debug.assert(self.buf.items.len > 0);
         std.debug.assert(agent.state != null and agent.state.?.query_pos < agent.query.str.len);
         var offset = offset_;
@@ -140,6 +140,53 @@ pub const Tail = struct {
             if (state.query_pos >= agent.query.str.len) break;
         }
         return false;
+    }
+
+    pub fn prefixMatch(self: *const Tail, agent: *Agent, offset_: usize) !bool {
+        std.debug.assert(self.buf.items.len > 0);
+        var offset = offset_;
+
+        var state = agent.state.?;
+        if (self.end_flags.size == 0) {
+            var ptr = self.buf.items.ptr + offset - state.query_pos;
+            while (true) {
+                if (ptr[state.query_pos] != agent.query.str[state.query_pos]) {
+                    return false;
+                }
+                try state.key_buf.append(ptr[state.query_pos]);
+                state.query_pos += 1;
+                if (ptr[state.query_pos] == 0) {
+                    return true;
+                }
+                if (state.query_pos >= agent.query.str.len) break;
+            }
+            ptr += state.query_pos;
+            while (true) {
+                try state.key_buf.append(ptr[0]);
+                ptr += 1;
+                if (ptr[0] == 0) break;
+            }
+            return true;
+        }
+
+        while (true) {
+            if (self.buf.items[offset] != agent.query.str[state.query_pos]) {
+                return false;
+            }
+            try state.key_buf.append(self.buf.items[offset]);
+            state.query_pos += 1;
+            if (self.end_flags.get(offset) == 1) {
+                return true;
+            }
+            offset += 1;
+            if (state.query_pos >= agent.query.str.len) break;
+        }
+        while (true) {
+            try state.key_buf.append(self.buf.items[offset]);
+            if (self.end_flags.get(offset) == 1) break;
+            offset += 1;
+        }
+        return true;
     }
 
     pub fn sizeReport(self: *const Tail) void {

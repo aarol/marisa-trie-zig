@@ -257,7 +257,7 @@ pub const BitVector = struct {
         return pos;
     }
 
-    pub fn rank1(self: *BitVector, i: usize) usize {
+    pub fn rank1(self: *const BitVector, i: usize) usize {
         std.debug.assert(self.ranks.items.len > 0);
         std.debug.assert(i <= self.size);
 
@@ -281,7 +281,7 @@ pub const BitVector = struct {
         return offset;
     }
 
-    pub fn select1(self: *BitVector, i_: usize) usize {
+    pub fn select1(self: *const BitVector, i_: usize) usize {
         var i = i_;
         std.debug.assert(self.select1s.items.len > 0);
         std.debug.assert(i < self.num_1s);
@@ -345,7 +345,7 @@ pub const BitVector = struct {
         return select_bit(i, unit_id * 64, self.units.items[unit_id]);
     }
 
-    pub fn select0(self: *BitVector, i_: usize) usize {
+    pub fn select0(self: *const BitVector, i_: usize) usize {
         var i = i_;
         std.debug.assert(self.select0s.items.len > 0);
         std.debug.assert(i < (self.size - self.num_1s));

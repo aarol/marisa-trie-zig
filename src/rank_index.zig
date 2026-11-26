@@ -1,7 +1,6 @@
 const std = @import("std");
 
-// Using an extern struct will pad it to 16 bytes which is required for alignment
-pub const RankIndex = extern struct {
+pub const RankIndex = struct {
     abs: u32 = 0,
     rel_lo: u32,
     rel_hi: u32,

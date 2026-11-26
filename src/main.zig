@@ -6,13 +6,15 @@ const marisa = @import("marisa");
 const Command = enum {
     build,
     lookup,
+    @"common-prefix-search",
+    @"predictive-search",
 };
 
 const BuildArgs = struct {
     keyset: []const u8 = "",
     output_file: []const u8 = "",
     num_tries: u8 = 0,
-    label_order: marisa.NodeOrder = .weight_order,
+    node_order: marisa.NodeOrder = .weight_order,
 };
 
 const LookupArgs = struct {
@@ -20,9 +22,20 @@ const LookupArgs = struct {
     search_word: []const u8 = "",
 };
 
+const CommonPrefixSearch = struct {
+    input_file: []const u8 = "",
+    num_results: usize = 10,
+};
+const PredictiveSearch = struct {
+    input_file: []const u8 = "",
+    num_results: usize = 10,
+};
+
 const CmdArgs = union(Command) {
     build: BuildArgs,
     lookup: LookupArgs,
+    @"common-prefix-search": CommonPrefixSearch,
+    @"predictive-search": PredictiveSearch,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -40,7 +53,13 @@ pub fn main(init: std.process.Init) !void {
             try build(init.io, init.gpa, b);
         },
         .lookup => |l| {
-            try lookup(init.io, init.gpa, l.input_file, l.search_word);
+            try lookup(init.io, init.gpa, l);
+        },
+        .@"common-prefix-search" => |p| {
+            try commonPrefixSearch(init.io, init.gpa, p);
+        },
+        .@"predictive-search" => |p| {
+            try predictiveSearch(init.io, init.gpa, p);
         },
     }
 }
@@ -62,9 +81,9 @@ fn parse_args(args: std.process.Args) !CmdArgs {
                     const num_arg = try (args_iter.next() orelse error.MissingArgument);
                     b.num_tries = try std.fmt.parseInt(u8, num_arg, 10);
                 } else if (eql(u8, "--label-order", arg)) {
-                    b.label_order = .label_order;
+                    b.node_order = .label_order;
                 } else if (eql(u8, "--weight-order", arg)) {
-                    b.label_order = .weight_order;
+                    b.node_order = .weight_order;
                 } else if (b.keyset.len == 0) {
                     b.keyset = arg;
                 } else if (b.output_file.len == 0) {
@@ -86,22 +105,50 @@ fn parse_args(args: std.process.Args) !CmdArgs {
             }
             return .{ .lookup = l };
         },
+        .@"common-prefix-search" => {
+            var p: CommonPrefixSearch = .{};
+            while (args_iter.next()) |arg| {
+                if (eql(u8, "--max-num-results", arg)) {
+                    const num_arg = try (args_iter.next() orelse error.MissingArgument);
+                    p.num_results = try std.fmt.parseInt(usize, num_arg, 10);
+                } else if (p.input_file.len == 0) {
+                    p.input_file = arg;
+                }
+            }
+            return .{ .@"common-prefix-search" = p };
+        },
+        .@"predictive-search" => {
+            var p: PredictiveSearch = .{};
+            while (args_iter.next()) |arg| {
+                if (eql(u8, "--max-num-results", arg)) {
+                    const num_arg = try (args_iter.next() orelse error.MissingArgument);
+                    p.num_results = try std.fmt.parseInt(usize, num_arg, 10);
+                } else if (p.input_file.len == 0) {
+                    p.input_file = arg;
+                }
+            }
+            return .{ .@"predictive-search" = p };
+        },
     };
 }
 
-fn lookup(io: std.Io, gpa: std.mem.Allocator, filename: []const u8, search_word: []const u8) !void {
+fn loadFile(io: std.Io, gpa: std.mem.Allocator, filename: []const u8) !marisa.Trie {
     const file = try std.Io.Dir.cwd().openFile(io, filename, .{});
 
     var mapper = try marisa.Mapper.fromFile(io, file);
-    var trie = try marisa.Trie.map(gpa, &mapper);
+    return marisa.Trie.map(gpa, &mapper);
+}
+
+fn lookup(io: std.Io, gpa: std.mem.Allocator, args: LookupArgs) !void {
+    var trie = try loadFile(io, gpa, args.input_file);
     defer trie.deinit(gpa);
 
     var agent: marisa.Agent = .{};
-    agent.query.str = search_word;
     var state: marisa.State = .init(gpa);
     defer state.deinit();
     agent.state = &state;
 
+    agent.setQuery(args.search_word);
     const found = try trie.lookup(&agent);
     if (found) {
         std.debug.print("Found!\n", .{});
@@ -128,7 +175,7 @@ fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
         try keys.append(gpa, .{ .str = line });
     }
 
-    const config: marisa.Config = .{ .num_tries = 3 };
+    const config: marisa.Config = .{ .num_tries = args.num_tries, .node_order = args.node_order };
     var trie: marisa.Trie = try .init(gpa, keys.items, config);
     defer trie.deinit(gpa);
 
@@ -140,4 +187,70 @@ fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
 
     try trie.save(&writer.interface);
     try writer.flush();
+}
+
+fn commonPrefixSearch(io: std.Io, gpa: std.mem.Allocator, args: CommonPrefixSearch) !void {
+    var trie = try loadFile(io, gpa, args.input_file);
+    defer trie.deinit(gpa);
+
+    var agent: marisa.Agent = .{};
+    var state: marisa.State = .init(gpa);
+    defer state.deinit();
+    agent.state = &state;
+
+    var stdin = std.Io.File.stdin();
+    var buf: [1024]u8 = undefined;
+    var file_reader = stdin.reader(io, &buf);
+    var reader = &file_reader.interface;
+
+    std.debug.print("Ready to accept input\n", .{});
+
+    while (try reader.takeDelimiter('\n')) |line| {
+        agent.setQuery(line);
+
+        for (0..args.num_results) |i| {
+            const found = try trie.commonPrefixSearch(&agent);
+            if (!found) {
+                if (i == 0) {
+                    std.debug.print("not found\n", .{});
+                }
+                break;
+            } else {
+                std.debug.print("{s}\n", .{agent.key.str});
+            }
+        }
+    }
+}
+
+fn predictiveSearch(io: std.Io, gpa: std.mem.Allocator, args: PredictiveSearch) !void {
+    var trie = try loadFile(io, gpa, args.input_file);
+    defer trie.deinit(gpa);
+
+    var agent: marisa.Agent = .{};
+    var state: marisa.State = .init(gpa);
+    defer state.deinit();
+    agent.state = &state;
+
+    var stdin = std.Io.File.stdin();
+    var buf: [1024]u8 = undefined;
+    var file_reader = stdin.reader(io, &buf);
+    var reader = &file_reader.interface;
+
+    std.debug.print("Ready to accept input\n", .{});
+
+    while (try reader.takeDelimiter('\n')) |line| {
+        agent.setQuery(line);
+
+        for (0..args.num_results) |i| {
+            const found = try trie.predictiveSearch(&agent);
+            if (!found) {
+                if (i == 0) {
+                    std.debug.print("not found\n", .{});
+                }
+                break;
+            } else {
+                std.debug.print("{s}\n", .{agent.key.str});
+            }
+        }
+    }
 }

@@ -8,14 +8,13 @@ const Writer = @import("mapper.zig").Writer;
 pub const FlatVector = struct {
     const Unit = u64;
     const WordSize = @bitSizeOf(Unit);
-    const Self = @This();
 
     units: std.ArrayList(Unit),
     value_size: usize,
     mask: u32,
     size: usize,
 
-    pub const empty: Self = .{
+    pub const empty: FlatVector = .{
         .units = .empty,
         .value_size = 0,
         .mask = 0,
@@ -50,7 +49,7 @@ pub const FlatVector = struct {
             mask = @as(u32, std.math.maxInt(u32)) >> @intCast(32 - value_size);
         }
 
-        var self: Self = .{
+        var self: FlatVector = .{
             .units = units,
             .value_size = value_size,
             .mask = mask,
@@ -80,14 +79,14 @@ pub const FlatVector = struct {
         };
     }
 
-    pub fn write(self: *Self, writer: *Writer) !void {
+    pub fn write(self: *FlatVector, writer: *Writer) !void {
         try writer.writeArrayList(Unit, self.units);
         try writer.writeInt(u32, @intCast(self.value_size));
         try writer.writeInt(u32, self.mask);
         try writer.writeInt(u64, self.size);
     }
 
-    pub fn get(self: *Self, i: usize) u32 {
+    pub fn get(self: *const FlatVector, i: usize) u32 {
         std.debug.assert(i < self.size);
 
         const pos = i * self.value_size;
@@ -104,7 +103,7 @@ pub const FlatVector = struct {
         return @intCast((a | b) & self.mask);
     }
 
-    fn set(self: *Self, i: usize, value: u32) void {
+    fn set(self: *FlatVector, i: usize, value: u32) void {
         std.debug.assert(i < self.size);
         std.debug.assert(value <= self.mask);
 
