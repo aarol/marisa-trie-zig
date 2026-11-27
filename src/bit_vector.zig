@@ -7,7 +7,6 @@ const RankIndex = @import("rank_index.zig").RankIndex;
 pub const BitVector = struct {
     const Unit = u64;
     const WordSize = @bitSizeOf(Unit);
-    const Self = @This();
 
     size: usize = 0,
     num_1s: usize = 0,
@@ -16,14 +15,14 @@ pub const BitVector = struct {
     select0s: std.ArrayList(u32),
     select1s: std.ArrayList(u32),
 
-    pub const empty: Self = .{
+    pub const empty: BitVector = .{
         .units = .empty,
         .ranks = .empty,
         .select0s = .empty,
         .select1s = .empty,
     };
 
-    pub fn append(self: *Self, allocator: std.mem.Allocator, bit: u1) !void {
+    pub fn append(self: *BitVector, allocator: std.mem.Allocator, bit: u1) !void {
         std.debug.assert(self.size != std.math.maxInt(u32));
 
         if (self.size == @bitSizeOf(Unit) * self.units.items.len) {
@@ -54,7 +53,7 @@ pub const BitVector = struct {
         return bv;
     }
 
-    pub fn write(self: *Self, writer: *Writer) !void {
+    pub fn write(self: *BitVector, writer: *Writer) !void {
         try writer.writeArrayList(Unit, self.units);
         try writer.writeInt(u32, @intCast(self.size));
         try writer.writeInt(u32, @intCast(self.num_1s));
@@ -63,7 +62,7 @@ pub const BitVector = struct {
         try writer.writeArrayList(u32, self.select1s);
     }
 
-    pub fn get(self: Self, i: usize) u1 {
+    pub fn get(self: *const BitVector, i: usize) u1 {
         std.debug.assert(i < self.size);
 
         return @intFromBool(self.units.items[i / WordSize] & (@as(usize, 1) << @intCast(i % WordSize)) != 0);
@@ -423,19 +422,68 @@ pub const BitVector = struct {
     }
 };
 
-test "BitVector" {
-    const allocator = std.testing.allocator;
+fn newBitVector(gpa: std.mem.Allocator, size: usize) !struct { BitVector, []u1 } {
     var bv: BitVector = .empty;
-    defer bv.deinit(allocator);
 
-    try bv.append(allocator, 0);
-    try std.testing.expectEqual(bv.num_1s, 0);
-    try bv.append(allocator, 1);
-    try std.testing.expectEqual(bv.num_1s, 1);
+    var actual: std.ArrayList(u1) = .empty;
 
-    for (0..64) |_| {
-        try bv.append(allocator, 1);
+    var rand = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var random = rand.random();
+
+    for (0..size) |_| {
+        const b = random.int(u1);
+        try bv.append(gpa, b);
+        try actual.append(gpa, b);
     }
-    try std.testing.expectEqual(bv.num_1s, 65);
-    try std.testing.expectEqual(bv.units.items.len, if (BitVector.WordSize == 64) 2 else 3);
+
+    return .{ bv, try actual.toOwnedSlice(gpa) };
+}
+
+fn testBitVector(bv: *const BitVector, actual: []u1) !void {
+    var total_num1s: usize = 0;
+    try std.testing.expectEqual(actual.len, bv.size);
+    for (0..bv.size) |i| {
+        try std.testing.expectEqual(actual[i], bv.get(i));
+
+        try std.testing.expectEqual(total_num1s, bv.rank1(i));
+
+        // [1 0 1 0 1 1 0 1]
+
+        if (actual[i] == 1) total_num1s += 1;
+    }
+    try std.testing.expectEqual(total_num1s, bv.num_1s);
+}
+
+test "BitVector" {
+    const gpa = std.testing.allocator;
+
+    var bv, const actual = try newBitVector(gpa, 1024);
+    defer bv.deinit(gpa);
+    defer gpa.free(actual);
+
+    try bv.build(gpa, true, true);
+
+    try testBitVector(&bv, actual);
+}
+
+test "BitVector save & load" {
+    const gpa = std.testing.allocator;
+
+    var bv, const actual = try newBitVector(gpa, 1024 * 1024);
+    defer bv.deinit(gpa);
+    defer gpa.free(actual);
+
+    try bv.build(gpa, true, true);
+
+    var allocating_w = std.Io.Writer.Allocating.init(gpa);
+    defer allocating_w.deinit();
+
+    var writer = Writer.init(&allocating_w.writer);
+
+    try bv.write(&writer);
+
+    var mapper = Mapper.fromBytes(allocating_w.written());
+    const mapped = BitVector.map(&mapper);
+
+    try testBitVector(&mapped, actual);
 }

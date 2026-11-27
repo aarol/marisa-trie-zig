@@ -99,6 +99,31 @@ pub fn build(b: *std.Build) void {
     const check = b.step("check", "Check if marisa compiles");
     check.dependOn(&exe_check.step);
 
+    const zbench_module = b.dependency("zbench", .{
+        .target = target,
+        .optimize = .fast,
+    }).module("zbench");
+
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/bench.zig"),
+        .target = target,
+        .optimize = .fast,
+        .imports = &.{
+            .{ .name = "marisa", .module = mod },
+            .{ .name = "zbench", .module = zbench_module },
+        },
+    });
+
+    const bench_exe = b.addExecutable(.{
+        .name = "bench",
+        .root_module = bench_mod,
+    });
+
+    const bench_step = b.step("bench", "Benchmark the library");
+    const bench_cmd = b.addRunArtifact(bench_exe);
+    bench_step.dependOn(&bench_cmd.step);
+    bench_cmd.step.dependOn(b.getInstallStep());
+
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
     // This will evaluate the `run` step rather than the default step.
