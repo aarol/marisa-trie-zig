@@ -3,3 +3,6 @@ zig-out
 zig-pkg/
 enwiki-latest-all-titles-in-ns0
 keyset*
+
+.zed
+.zig_test
