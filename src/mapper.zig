@@ -14,7 +14,7 @@ pub const Mapper = struct {
         const file_size = (try file.stat(io)).size;
 
         var mmap = try file.createMemoryMap(io, .{
-            .len = file_size,
+            .len = @intCast(file_size),
             .protection = .{ .read = true },
         });
         try mmap.read(io);
@@ -41,7 +41,7 @@ pub const Mapper = struct {
     }
 
     pub fn mapVector(self: *Mapper, comptime T: type) std.ArrayList(T) {
-        const total_size = self.map(u64);
+        const total_size: usize = @intCast(self.map(u64));
 
         std.debug.assert(total_size % @sizeOf(T) == 0);
 
@@ -87,6 +87,6 @@ pub const Writer = struct {
 
         // Write zero-padding to align to 8 bytes
         const padding: u64 = (8 - (total_size % 8)) % 8;
-        try self.writer.splatByteAll(0, padding);
+        try self.writer.splatByteAll(0, @intCast(padding));
     }
 };

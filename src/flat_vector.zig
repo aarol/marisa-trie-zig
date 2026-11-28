@@ -75,7 +75,7 @@ pub const FlatVector = struct {
             .units = units,
             .value_size = value_size,
             .mask = mask,
-            .size = size,
+            .size = @intCast(size),
         };
     }
 

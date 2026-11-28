@@ -39,7 +39,7 @@ const CmdArgs = union(Command) {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const command = parse_args(init.minimal.args) catch |err| switch (err) {
+    const command = parse_args(init.arena.allocator(), init.minimal.args) catch |err| switch (err) {
         error.InvalidCommand => {
             @panic("Available commands: build, lookup");
         },
@@ -64,10 +64,13 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-fn parse_args(args: std.process.Args) !CmdArgs {
+// parse_args will allocate some argument strings to the provided arena
+fn parse_args(arena: std.mem.Allocator, args: std.process.Args) !CmdArgs {
     const eql = std.mem.eql;
 
-    var args_iter = args.iterate();
+    var args_iter = try args.iterateAllocator(arena);
+    defer args_iter.deinit();
+
     _ = args_iter.skip();
 
     const cmd = args_iter.next() orelse return error.InvalidCommand;
@@ -77,6 +80,7 @@ fn parse_args(args: std.process.Args) !CmdArgs {
         .build => {
             var b: BuildArgs = .{};
             while (args_iter.next()) |arg| {
+                std.debug.print("arg: {s}\n", .{arg});
                 if (eql(u8, "--num-tries", arg)) {
                     const num_arg = try (args_iter.next() orelse error.MissingArgument);
                     b.num_tries = try std.fmt.parseInt(u8, num_arg, 10);
@@ -85,9 +89,9 @@ fn parse_args(args: std.process.Args) !CmdArgs {
                 } else if (eql(u8, "--weight-order", arg)) {
                     b.node_order = .weight_order;
                 } else if (b.keyset.len == 0) {
-                    b.keyset = arg;
+                    b.keyset = try arena.dupe(u8, arg);
                 } else if (b.output_file.len == 0) {
-                    b.output_file = arg;
+                    b.output_file = try arena.dupe(u8, arg);
                 } else {
                     return error.TooManyArguments;
                 }
@@ -98,9 +102,9 @@ fn parse_args(args: std.process.Args) !CmdArgs {
             var l: LookupArgs = .{};
             while (args_iter.next()) |arg| {
                 if (l.input_file.len == 0) {
-                    l.input_file = arg;
+                    l.input_file = try arena.dupe(u8, arg);
                 } else if (l.search_word.len == 0) {
-                    l.search_word = arg;
+                    l.search_word = try arena.dupe(u8, arg);
                 }
             }
             return .{ .lookup = l };
@@ -112,7 +116,7 @@ fn parse_args(args: std.process.Args) !CmdArgs {
                     const num_arg = try (args_iter.next() orelse error.MissingArgument);
                     p.num_results = try std.fmt.parseInt(usize, num_arg, 10);
                 } else if (p.input_file.len == 0) {
-                    p.input_file = arg;
+                    p.input_file = try arena.dupe(u8, arg);
                 }
             }
             return .{ .@"common-prefix-search" = p };
@@ -124,7 +128,7 @@ fn parse_args(args: std.process.Args) !CmdArgs {
                     const num_arg = try (args_iter.next() orelse error.MissingArgument);
                     p.num_results = try std.fmt.parseInt(usize, num_arg, 10);
                 } else if (p.input_file.len == 0) {
-                    p.input_file = arg;
+                    p.input_file = try arena.dupe(u8, arg);
                 }
             }
             return .{ .@"predictive-search" = p };
@@ -163,7 +167,10 @@ fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
     var keys = std.ArrayList(marisa.Key).empty;
     defer keys.deinit(gpa);
 
-    const input = try std.Io.Dir.cwd().readFileAlloc(io, args.keyset, gpa, .unlimited);
+    const input = std.Io.Dir.cwd().readFileAlloc(io, args.keyset, gpa, .unlimited) catch |err| {
+        std.debug.print("Failed to open file {s}: {}\n", .{ args.keyset, err });
+        return;
+    };
     defer gpa.free(input);
 
     var lines = std.mem.splitScalar(u8, input, '\n');

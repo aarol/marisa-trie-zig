@@ -65,7 +65,7 @@ pub const BitVector = struct {
     pub fn get(self: *const BitVector, i: usize) u1 {
         std.debug.assert(i < self.size);
 
-        return @intFromBool(self.units.items[i / WordSize] & (@as(usize, 1) << @intCast(i % WordSize)) != 0);
+        return @intFromBool(self.units.items[i / WordSize] & @as(Unit, 1) << @intCast(i % WordSize) != 0);
     }
 
     pub fn build(self: *BitVector, allocator: std.mem.Allocator, enables_select0: bool, enables_select1: bool) !void {
