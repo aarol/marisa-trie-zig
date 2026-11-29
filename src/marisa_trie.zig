@@ -153,19 +153,33 @@ const internal = struct {
 };
 
 const LoudsTrie = struct {
+    // Encodes the hierarchy of nodes in a maximally compact way.
+    // 10 -> 1 child, 110 -> 2 children
+    louds: BitVector,
+    // If link_flags[node_id] == 0, then this node has 1 character which is stored in bases[node_id],
+    // otherwise it is stored in the next trie or in the tail.
+    link_flags: BitVector,
+    // Marks whether a node terminates a string.
+    terminal_flags: BitVector,
+    // Each node has an entry in this array.
+    // If link_flags[node_id]=0, then the node has 1 character which is stored in bases.
+    // If linnk_flags[node_id]=1, then bases contains the lowest 8 bits of the link id.
+    // (the rest is contained in extras).
+    bases: std.ArrayList(u8),
+    // Number of children of the root node
+    num_l1_nodes: usize = 0,
+    // Merges and stores suffixes for the trie. It exists only if next_trie is null.
+    tail: ?Tail,
+    config: Config,
+    // For nodes which have a link_id to the next trie, extras contains the bits of the link_id
+    // that does not fit in `bases`. Because this is a flat vector, it's element size is
+    // only as big as its largest element.
+    extras: FlatVector,
+    next_trie: ?*LoudsTrie,
     // Whether this was mapped from memory or not.
     // If it is, we must not call any functions that require an allocator
     // which would be illegal behaviour.
     fixed: bool,
-    louds: BitVector,
-    link_flags: BitVector,
-    terminal_flags: BitVector,
-    bases: std.ArrayList(u8),
-    num_l1_nodes: usize = 0,
-    tail: ?Tail,
-    config: Config,
-    extras: FlatVector,
-    next_trie: ?*LoudsTrie,
 
     pub const empty: LoudsTrie = .{
         .fixed = false,
@@ -979,11 +993,43 @@ fn testTrie(trie: *MarisaTrie, keys: []const Key) !void {
     try testPredictiveSearch(trie, keys);
 }
 
+test "Small trie" {
+    const gpa = std.testing.allocator;
+    var keyset: std.ArrayList(Key) = .empty;
+    defer keyset.deinit(gpa);
+
+    try keyset.appendSlice(gpa, &.{
+        .{ .str = "A" },
+        .{ .str = "App" },
+        .{ .str = "Apple" },
+        .{ .str = "Application" },
+    });
+
+    var trie = try MarisaTrie.init(gpa, keyset.items, .{ .num_tries = 2 });
+    defer trie.deinit(gpa);
+
+    var agent: Agent = .{};
+    var state = State.init(std.testing.allocator);
+    defer state.deinit();
+    agent.state = &state;
+    {
+        // Lookup & reverseLookup
+        agent.setQuery("Apple");
+        try std.testing.expect(try trie.lookup(&agent));
+        agent.setQueryId(agent.query.id);
+        try trie.reverseLookup(&agent);
+        try std.testing.expectEqual("Apple", agent.query.str);
+
+        agent.setQuery("Apply");
+        try std.testing.expect(!(try trie.lookup(&agent)));
+    }
+}
+
 test "Trie with different depths" {
-    const allocator = std.testing.allocator;
-    var keyset = try makeTestKeyset(allocator, 1000);
-    defer keyset.deinit(allocator);
-    defer for (keyset.items) |k| allocator.free(k.str);
+    const gpa = std.testing.allocator;
+    var keyset = try makeTestKeyset(gpa, 1000);
+    defer keyset.deinit(gpa);
+    defer for (keyset.items) |k| gpa.free(k.str);
 
     for (1..5) |depth| {
         for (keyset.items) |*k| {

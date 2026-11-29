@@ -1,4 +1,3 @@
-//! By convention, root.zig is the root source file when making a package.
 const trie = @import("marisa_trie.zig");
 
 pub const Trie = trie.MarisaTrie;

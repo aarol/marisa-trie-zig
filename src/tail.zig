@@ -107,7 +107,7 @@ pub const Tail = struct {
 
     pub fn match(self: *const Tail, agent: *Agent, offset_: usize) bool {
         std.debug.assert(self.buf.items.len > 0);
-        std.debug.assert(agent.state != null and agent.state.?.query_pos < agent.query.str.len);
+        std.debug.assert(agent.state.?.query_pos < agent.query.str.len);
         var offset = offset_;
 
         var state = agent.state.?;
