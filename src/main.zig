@@ -6,6 +6,7 @@ const marisa = @import("marisa");
 const Command = enum {
     build,
     lookup,
+    @"reverse-lookup",
     @"common-prefix-search",
     @"predictive-search",
 };
@@ -22,6 +23,11 @@ const LookupArgs = struct {
     search_word: []const u8 = "",
 };
 
+const ReverseLookupArgs = struct {
+    input_file: []const u8 = "",
+    id: usize = 0,
+};
+
 const CommonPrefixSearch = struct {
     input_file: []const u8 = "",
     num_results: usize = 10,
@@ -34,6 +40,7 @@ const PredictiveSearch = struct {
 const CmdArgs = union(Command) {
     build: BuildArgs,
     lookup: LookupArgs,
+    @"reverse-lookup": ReverseLookupArgs,
     @"common-prefix-search": CommonPrefixSearch,
     @"predictive-search": PredictiveSearch,
 };
@@ -54,6 +61,9 @@ pub fn main(init: std.process.Init) !void {
         },
         .lookup => |l| {
             try lookup(init.io, init.gpa, l);
+        },
+        .@"reverse-lookup" => |r| {
+            try reverseLookup(init.io, init.gpa, r);
         },
         .@"common-prefix-search" => |p| {
             try commonPrefixSearch(init.io, init.gpa, p);
@@ -109,6 +119,17 @@ fn parse_args(arena: std.mem.Allocator, args: std.process.Args) !CmdArgs {
             }
             return .{ .lookup = l };
         },
+        .@"reverse-lookup" => {
+            var r: ReverseLookupArgs = .{};
+            while (args_iter.next()) |arg| {
+                if (r.input_file.len == 0) {
+                    r.input_file = try arena.dupe(u8, arg);
+                } else if (r.id == 0) {
+                    r.id = try std.fmt.parseInt(usize, arg, 10);
+                }
+            }
+            return .{ .@"reverse-lookup" = r };
+        },
         .@"common-prefix-search" => {
             var p: CommonPrefixSearch = .{};
             while (args_iter.next()) |arg| {
@@ -147,20 +168,22 @@ fn lookup(io: std.Io, gpa: std.mem.Allocator, args: LookupArgs) !void {
     var trie = try loadFile(io, gpa, args.input_file);
     defer trie.deinit(gpa);
 
-    var agent: marisa.Agent = .{};
-    var state: marisa.State = .init(gpa);
-    defer state.deinit();
-    agent.state = &state;
-
-    agent.setQuery(args.search_word);
-    const found = try trie.lookup(&agent);
-    if (found) {
-        std.debug.print("Found!\n", .{});
+    if (trie.lookup(args.search_word)) |id| {
+        std.debug.print("Found! ID:{}\n", .{id});
     } else {
         std.debug.print("Not found\n", .{});
     }
+}
+fn reverseLookup(io: std.Io, gpa: std.mem.Allocator, args: ReverseLookupArgs) !void {
+    var trie = try loadFile(io, gpa, args.input_file);
+    defer trie.deinit(gpa);
 
-    trie.sizeReport();
+    if (try trie.reverseLookup(gpa, args.id)) |key| {
+        std.debug.print("Found! Key: {s}\n", .{key});
+        gpa.free(key);
+    } else {
+        std.debug.print("Not found\n", .{});
+    }
 }
 
 fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
@@ -200,11 +223,6 @@ fn commonPrefixSearch(io: std.Io, gpa: std.mem.Allocator, args: CommonPrefixSear
     var trie = try loadFile(io, gpa, args.input_file);
     defer trie.deinit(gpa);
 
-    var agent: marisa.Agent = .{};
-    var state: marisa.State = .init(gpa);
-    defer state.deinit();
-    agent.state = &state;
-
     var stdin = std.Io.File.stdin();
     var buf: [1024]u8 = undefined;
     var file_reader = stdin.reader(io, &buf);
@@ -213,18 +231,16 @@ fn commonPrefixSearch(io: std.Io, gpa: std.mem.Allocator, args: CommonPrefixSear
     std.debug.print("Ready to accept input\n", .{});
 
     while (try reader.takeDelimiter('\n')) |line| {
-        agent.setQuery(line);
+        var iter = trie.commonPrefixSearch(line);
 
         for (0..args.num_results) |i| {
-            const found = try trie.commonPrefixSearch(&agent);
-            if (!found) {
+            const key = iter.next() orelse {
                 if (i == 0) {
-                    std.debug.print("not found\n", .{});
+                    std.debug.print("Not found\n", .{});
                 }
                 break;
-            } else {
-                std.debug.print("{s}\n", .{agent.key.str});
-            }
+            };
+            std.debug.print("{s}\n", .{key.str});
         }
     }
 }
@@ -233,11 +249,6 @@ fn predictiveSearch(io: std.Io, gpa: std.mem.Allocator, args: PredictiveSearch) 
     var trie = try loadFile(io, gpa, args.input_file);
     defer trie.deinit(gpa);
 
-    var agent: marisa.Agent = .{};
-    var state: marisa.State = .init(gpa);
-    defer state.deinit();
-    agent.state = &state;
-
     var stdin = std.Io.File.stdin();
     var buf: [1024]u8 = undefined;
     var file_reader = stdin.reader(io, &buf);
@@ -246,18 +257,17 @@ fn predictiveSearch(io: std.Io, gpa: std.mem.Allocator, args: PredictiveSearch) 
     std.debug.print("Ready to accept input\n", .{});
 
     while (try reader.takeDelimiter('\n')) |line| {
-        agent.setQuery(line);
+        var iter = trie.predictiveSearch(gpa, line);
+        defer iter.deinit();
 
         for (0..args.num_results) |i| {
-            const found = try trie.predictiveSearch(&agent);
-            if (!found) {
+            const key = try iter.next() orelse {
                 if (i == 0) {
-                    std.debug.print("not found\n", .{});
+                    std.debug.print("Not found\n", .{});
                 }
                 break;
-            } else {
-                std.debug.print("{s}\n", .{agent.key.str});
-            }
+            };
+            std.debug.print("{s}\n", .{key.str});
         }
     }
 }

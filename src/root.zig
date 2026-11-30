@@ -2,7 +2,6 @@ const trie = @import("marisa_trie.zig");
 
 pub const Trie = trie.MarisaTrie;
 pub const Key = @import("key.zig").Key;
-pub const Agent = @import("agent.zig").Agent;
 pub const State = @import("agent.zig").State;
 pub const Config = trie.Config;
 pub const NodeOrder = trie.NodeOrder;

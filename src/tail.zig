@@ -2,7 +2,8 @@ const std = @import("std");
 
 const BitVector = @import("bit_vector.zig").BitVector;
 const Entry = @import("entry.zig").Entry;
-const Agent = @import("agent.zig").Agent;
+const LookupState = @import("agent.zig").LookupState;
+const PredictiveSearchAgent = @import("agent.zig").PredictiveSearchAgent;
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
 
@@ -88,47 +89,45 @@ pub const Tail = struct {
         return buf_size;
     }
 
-    pub fn restore(self: Tail, agent: *Agent, offset_: usize) !void {
+    pub fn restore(self: Tail, state: *LookupState, offset_: usize) !void {
         var offset = offset_;
         std.debug.assert(self.buf.items.len > 0);
 
-        var state = agent.state.?;
         if (self.end_flags.size == 0) {
             const len = std.mem.findSentinel(u8, 0, @ptrCast(self.buf.items[offset..])); // TODO: fix these casts
-            try state.key_buf.appendSlice(self.buf.items[offset .. offset + len]);
+            try state.key_buf.?.appendSlice(self.buf.items[offset .. offset + len]);
         } else {
             while (true) : (offset += 1) {
-                try state.key_buf.append(self.buf.items[offset]);
+                try state.key_buf.?.append(self.buf.items[offset]);
 
                 if (self.end_flags.get(offset) == 1) break;
             }
         }
     }
 
-    pub fn match(self: *const Tail, agent: *Agent, offset_: usize) bool {
+    pub fn match(self: *const Tail, state: *LookupState, offset_: usize) bool {
         std.debug.assert(self.buf.items.len > 0);
-        std.debug.assert(agent.state.?.query_pos < agent.query.str.len);
+        std.debug.assert(state.query_pos < state.query.str.len);
         var offset = offset_;
 
-        var state = agent.state.?;
         if (self.end_flags.size == 0) {
             const ptr = self.buf.items.ptr + offset - state.query_pos;
             while (true) {
-                if (ptr[state.query_pos] != agent.query.str[state.query_pos]) {
+                if (ptr[state.query_pos] != state.query.str[state.query_pos]) {
                     return false;
                 }
                 state.query_pos += 1;
                 if (ptr[state.query_pos] == 0) {
                     return true;
                 }
-                if (state.query_pos >= agent.query.str.len) {
+                if (state.query_pos >= state.query.str.len) {
                     return false;
                 }
             }
         }
 
         while (true) {
-            if (self.buf.items[offset] != agent.query.str[state.query_pos]) {
+            if (self.buf.items[offset] != state.query.str[state.query_pos]) {
                 return false;
             }
 
@@ -137,32 +136,32 @@ pub const Tail = struct {
                 return true;
             }
             offset += 1;
-            if (state.query_pos >= agent.query.str.len) break;
+            if (state.query_pos >= state.query.str.len) break;
         }
         return false;
     }
 
-    pub fn prefixMatch(self: *const Tail, agent: *Agent, offset_: usize) !bool {
+    pub fn prefixMatch(self: *const Tail, agent: *PredictiveSearchAgent, offset_: usize) !bool {
         std.debug.assert(self.buf.items.len > 0);
         var offset = offset_;
 
-        var state = agent.state.?;
+        var state: *LookupState = &agent.lookup;
         if (self.end_flags.size == 0) {
             var ptr = self.buf.items.ptr + offset - state.query_pos;
             while (true) {
-                if (ptr[state.query_pos] != agent.query.str[state.query_pos]) {
+                if (ptr[state.query_pos] != state.query.str[state.query_pos]) {
                     return false;
                 }
-                try state.key_buf.append(ptr[state.query_pos]);
+                try state.key_buf.?.append(ptr[state.query_pos]);
                 state.query_pos += 1;
                 if (ptr[state.query_pos] == 0) {
                     return true;
                 }
-                if (state.query_pos >= agent.query.str.len) break;
+                if (state.query_pos >= state.query.str.len) break;
             }
             ptr += state.query_pos;
             while (true) {
-                try state.key_buf.append(ptr[0]);
+                try state.key_buf.?.append(ptr[0]);
                 ptr += 1;
                 if (ptr[0] == 0) break;
             }
@@ -170,19 +169,19 @@ pub const Tail = struct {
         }
 
         while (true) {
-            if (self.buf.items[offset] != agent.query.str[state.query_pos]) {
+            if (self.buf.items[offset] != state.query.str[state.query_pos]) {
                 return false;
             }
-            try state.key_buf.append(self.buf.items[offset]);
+            try state.key_buf.?.append(self.buf.items[offset]);
             state.query_pos += 1;
             if (self.end_flags.get(offset) == 1) {
                 return true;
             }
             offset += 1;
-            if (state.query_pos >= agent.query.str.len) break;
+            if (state.query_pos >= state.query.str.len) break;
         }
         while (true) {
-            try state.key_buf.append(self.buf.items[offset]);
+            try state.key_buf.?.append(self.buf.items[offset]);
             if (self.end_flags.get(offset) == 1) break;
             offset += 1;
         }
