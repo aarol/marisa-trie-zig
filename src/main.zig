@@ -19,22 +19,26 @@ const BuildArgs = struct {
 };
 
 const LookupArgs = struct {
+    use_mmap: bool = true,
     input_file: []const u8 = "",
     search_word: []const u8 = "",
 };
 
 const ReverseLookupArgs = struct {
+    use_mmap: bool = true,
     input_file: []const u8 = "",
     id: usize = 0,
 };
 
 const CommonPrefixSearch = struct {
-    input_file: []const u8 = "",
+    use_mmap: bool = true,
     num_results: usize = 10,
+    input_file: []const u8 = "",
 };
 const PredictiveSearch = struct {
-    input_file: []const u8 = "",
+    use_mmap: bool = true,
     num_results: usize = 10,
+    input_file: []const u8 = "",
 };
 
 const CmdArgs = union(Command) {
@@ -45,10 +49,41 @@ const CmdArgs = union(Command) {
     @"predictive-search": PredictiveSearch,
 };
 
+// pub fn main(init: std.process.Init) !void {
+//     var keys = std.ArrayList(marisa.Key).empty;
+//     defer keys.deinit(init.gpa);
+//
+//     try keys.append(init.gpa, .{ .str = "App" });
+//     try keys.append(init.gpa, .{ .str = "Apply" });
+//     try keys.append(init.gpa, .{ .str = "Apple" });
+//     try keys.append(init.gpa, .{ .str = "Application" });
+//
+//     const config: marisa.Config = .{ .num_tries = 2 }; // depth
+//     var trie: marisa.Trie = try .build(init.gpa, keys.items, config);
+//     defer trie.deinit(init.gpa);
+//
+//     if (trie.lookup("Apply")) |id| {
+//         std.debug.print("Found! ID: {}\n", .{id});
+//     }
+//     //
+//     //     const file = try std.Io.Dir.cwd().createFile(io, args.output_file, .{});
+//     //     defer file.close(io);
+//     //
+//     //     var buf: [4096]u8 = undefined;
+//     //     var writer = file.writer(io, &buf);
+//     //
+//     //     try trie.save(&writer.interface);
+//     //     try writer.flush();
+// }
+
 pub fn main(init: std.process.Init) !void {
+    var args: std.hash_map.StringHashMap([]u8) = .init(init.gpa); // values allocatd by arena
+
+    defer args.deinit();
+
     const command = parse_args(init.arena.allocator(), init.minimal.args) catch |err| switch (err) {
         error.InvalidCommand => {
-            @panic("Available commands: build, lookup");
+            @panic("Available commands: build, lookup, reverse-lookup, common-prefix-search, predictive-search");
         },
         else => {
             std.debug.panic("Failed to parse args: {}", .{err});
@@ -75,10 +110,8 @@ pub fn main(init: std.process.Init) !void {
 }
 
 // parse_args will allocate some argument strings to the provided arena
-fn parse_args(arena: std.mem.Allocator, args: std.process.Args) !CmdArgs {
-    const eql = std.mem.eql;
-
-    var args_iter = try args.iterateAllocator(arena);
+fn parse_args(arena: std.mem.Allocator, in_args: std.process.Args) error{ InvalidCommand, OutOfMemory }!CmdArgs {
+    var args_iter = try in_args.iterateAllocator(arena);
     defer args_iter.deinit();
 
     _ = args_iter.skip();
@@ -88,80 +121,151 @@ fn parse_args(arena: std.mem.Allocator, args: std.process.Args) !CmdArgs {
 
     return switch (command) {
         .build => {
-            var b: BuildArgs = .{};
+            var args: BuildArgs = .{};
             while (args_iter.next()) |arg| {
                 std.debug.print("arg: {s}\n", .{arg});
-                if (eql(u8, "--num-tries", arg)) {
-                    const num_arg = try (args_iter.next() orelse error.MissingArgument);
-                    b.num_tries = try std.fmt.parseInt(u8, num_arg, 10);
-                } else if (eql(u8, "--label-order", arg)) {
-                    b.node_order = .label_order;
-                } else if (eql(u8, "--weight-order", arg)) {
-                    b.node_order = .weight_order;
-                } else if (b.keyset.len == 0) {
-                    b.keyset = try arena.dupe(u8, arg);
-                } else if (b.output_file.len == 0) {
-                    b.output_file = try arena.dupe(u8, arg);
+                if (startsWith(arg, "--")) {
+                    if (eql("--num-tries", arg)) {
+                        const num_arg = args_iter.next() orelse @panic("Argument for --num-tries not provided");
+
+                        args.num_tries = std.fmt.parseInt(u8, num_arg, 10) catch {
+                            std.debug.panic("Invalid argument for --num-tries: {s}", .{arg});
+                        };
+                    } else if (eql("--label-order", arg)) {
+                        args.node_order = .label_order;
+                    } else if (eql("--weight-order", arg)) {
+                        args.node_order = .weight_order;
+                    } else {
+                        std.debug.panic("Unexpected argument: {s}", .{arg});
+                    }
                 } else {
-                    return error.TooManyArguments;
+                    if (empty(args.keyset)) {
+                        args.keyset = try arena.dupe(u8, arg);
+                    } else if (empty(args.output_file)) {
+                        args.output_file = try arena.dupe(u8, arg);
+                    } else {
+                        std.debug.panic("Unexpected positional argument: {s}", .{arg});
+                    }
                 }
             }
-            return .{ .build = b };
+            if (empty(args.keyset)) @panic("Missing argument for keyset");
+            if (empty(args.output_file)) @panic("Missing argument for output file");
+            return .{ .build = args };
         },
         .lookup => {
-            var l: LookupArgs = .{};
+            var args: LookupArgs = .{};
             while (args_iter.next()) |arg| {
-                if (l.input_file.len == 0) {
-                    l.input_file = try arena.dupe(u8, arg);
-                } else if (l.search_word.len == 0) {
-                    l.search_word = try arena.dupe(u8, arg);
+                if (startsWith(arg, "--")) {
+                    if (eql(arg, "--no-mmap")) {
+                        args.use_mmap = false;
+                    } else {
+                        std.debug.panic("Unexpected argument: {s}", .{arg});
+                    }
+                } else {
+                    if (empty(args.input_file)) {
+                        args.input_file = try arena.dupe(u8, arg);
+                    } else if (empty(args.search_word)) {
+                        args.search_word = try arena.dupe(u8, arg);
+                    } else {
+                        std.debug.panic("Unexpected positional argument: {s}", .{arg});
+                    }
                 }
             }
-            return .{ .lookup = l };
+
+            if (empty(args.input_file)) @panic("Missing argument for input file");
+            if (empty(args.search_word)) @panic("Missing argument for search word");
+
+            return .{ .lookup = args };
         },
         .@"reverse-lookup" => {
-            var r: ReverseLookupArgs = .{};
+            var args: ReverseLookupArgs = .{};
+            var id: ?usize = null;
+
             while (args_iter.next()) |arg| {
-                if (r.input_file.len == 0) {
-                    r.input_file = try arena.dupe(u8, arg);
-                } else if (r.id == 0) {
-                    r.id = try std.fmt.parseInt(usize, arg, 10);
+                if (startsWith(arg, "--")) {
+                    if (eql(arg, "--no-mmap")) {
+                        args.use_mmap = false;
+                    } else {
+                        std.debug.panic("Unexpected argument: {s}", .{arg});
+                    }
+                } else {
+                    if (empty(args.input_file)) {
+                        args.input_file = try arena.dupe(u8, arg);
+                    } else if (id == null) {
+                        id = std.fmt.parseInt(usize, arg, 10) catch {
+                            std.debug.panic("Invalid argument for id: {s}", .{arg});
+                        };
+                    }
                 }
             }
-            return .{ .@"reverse-lookup" = r };
+            if (empty(args.input_file)) @panic("Missing argument for input file");
+            args.id = id orelse @panic("Missing argument for id");
+
+            return .{ .@"reverse-lookup" = args };
         },
         .@"common-prefix-search" => {
-            var p: CommonPrefixSearch = .{};
+            var args: CommonPrefixSearch = .{};
             while (args_iter.next()) |arg| {
-                if (eql(u8, "--max-num-results", arg)) {
-                    const num_arg = try (args_iter.next() orelse error.MissingArgument);
-                    p.num_results = try std.fmt.parseInt(usize, num_arg, 10);
-                } else if (p.input_file.len == 0) {
-                    p.input_file = try arena.dupe(u8, arg);
+                if (startsWith(arg, "--")) {
+                    if (eql(arg, "--no-mmap")) {
+                        args.use_mmap = false;
+                    } else if (eql(arg, "--max-num-results")) {
+                        const num_arg = args_iter.next() orelse @panic("Missing argument for --max-num-results");
+                        args.num_results = std.fmt.parseInt(usize, num_arg, 10) catch {
+                            std.debug.panic("Invalid argument for --max-num-results: {s}", .{num_arg});
+                        };
+                    } else {
+                        std.debug.panic("Unexpected argument: {s}", .{arg});
+                    }
+                } else {
+                    if (empty(args.input_file)) {
+                        args.input_file = try arena.dupe(u8, arg);
+                    } else {
+                        std.debug.panic("Unexpected positional argument: {s}", .{arg});
+                    }
                 }
             }
-            return .{ .@"common-prefix-search" = p };
+            if (empty(args.input_file)) @panic("Missing argument for input file");
+
+            return .{ .@"common-prefix-search" = args };
         },
         .@"predictive-search" => {
-            var p: PredictiveSearch = .{};
+            var args: PredictiveSearch = .{};
             while (args_iter.next()) |arg| {
-                if (eql(u8, "--max-num-results", arg)) {
-                    const num_arg = try (args_iter.next() orelse error.MissingArgument);
-                    p.num_results = try std.fmt.parseInt(usize, num_arg, 10);
-                } else if (p.input_file.len == 0) {
-                    p.input_file = try arena.dupe(u8, arg);
+                if (startsWith(arg, "--")) {
+                    if (eql(arg, "--no-mmap")) {
+                        args.use_mmap = false;
+                    } else if (eql(arg, "--max-num-results")) {
+                        const num_arg = args_iter.next() orelse @panic("Missing argument for --max-num-results");
+                        args.num_results = std.fmt.parseInt(usize, num_arg, 10) catch {
+                            std.debug.panic("Invalid argument for --max-num-results: {s}", .{num_arg});
+                        };
+                    } else {
+                        std.debug.panic("Unexpected argument: {s}", .{arg});
+                    }
+                } else {
+                    if (empty(args.input_file)) {
+                        args.input_file = try arena.dupe(u8, arg);
+                    } else {
+                        std.debug.panic("Unexpected positional argument: {s}", .{arg});
+                    }
                 }
             }
-            return .{ .@"predictive-search" = p };
+            if (empty(args.input_file)) @panic("Missing argument for input file");
+
+            return .{ .@"predictive-search" = args };
         },
     };
 }
 
 fn loadFile(io: std.Io, gpa: std.mem.Allocator, filename: []const u8) !marisa.Trie {
     const file = try std.Io.Dir.cwd().openFile(io, filename, .{});
+    defer file.close(io);
 
-    var mapper = try marisa.Mapper.fromFile(io, file);
-    return marisa.Trie.map(gpa, &mapper);
+    var buf: [1024]u8 = undefined;
+    var file_reader = file.reader(io, &buf);
+
+    return marisa.Trie.fromReader(gpa, &file_reader.interface);
 }
 
 fn lookup(io: std.Io, gpa: std.mem.Allocator, args: LookupArgs) !void {
@@ -206,7 +310,7 @@ fn build(io: std.Io, gpa: std.mem.Allocator, args: BuildArgs) !void {
     }
 
     const config: marisa.Config = .{ .num_tries = args.num_tries, .node_order = args.node_order };
-    var trie: marisa.Trie = try .init(gpa, keys.items, config);
+    var trie: marisa.Trie = try .build(gpa, keys.items, config);
     defer trie.deinit(gpa);
 
     const file = try std.Io.Dir.cwd().createFile(io, args.output_file, .{});
@@ -270,4 +374,17 @@ fn predictiveSearch(io: std.Io, gpa: std.mem.Allocator, args: PredictiveSearch) 
             std.debug.print("{s}\n", .{key.str});
         }
     }
+}
+
+// Utility functions for parse_args
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+fn startsWith(haystack: []const u8, needle: []const u8) bool {
+    return std.mem.startsWith(u8, haystack, needle);
+}
+
+fn empty(str: []const u8) bool {
+    return str.len == 0;
 }
