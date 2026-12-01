@@ -2,6 +2,7 @@ const std = @import("std");
 
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
+const Reader = @import("mapper.zig").Reader;
 const RankIndex = @import("rank_index.zig").RankIndex;
 
 pub const BitVector = struct {
@@ -40,15 +41,27 @@ pub const BitVector = struct {
 
     pub fn map(mapper: *Mapper) BitVector {
         var bv: BitVector = .empty;
-        bv.units = mapper.mapVector(Unit);
+        bv.units = mapper.mapArrayList(Unit);
 
         bv.size = mapper.map(u32);
         bv.num_1s = mapper.map(u32);
         std.debug.assert(bv.num_1s <= bv.size);
 
-        bv.ranks = mapper.mapVector(RankIndex);
-        bv.select0s = mapper.mapVector(u32);
-        bv.select1s = mapper.mapVector(u32);
+        bv.ranks = mapper.mapArrayList(RankIndex);
+        bv.select0s = mapper.mapArrayList(u32);
+        bv.select1s = mapper.mapArrayList(u32);
+
+        return bv;
+    }
+
+    pub fn read(gpa: std.mem.Allocator, reader: *Reader) !BitVector {
+        var bv: BitVector = .empty;
+        bv.units = try reader.readArrayList(gpa, Unit);
+        bv.size = try reader.read(u32);
+        bv.num_1s = try reader.read(u32);
+        bv.ranks = try reader.readArrayList(gpa, RankIndex);
+        bv.select0s = try reader.readArrayList(gpa, u32);
+        bv.select1s = try reader.readArrayList(gpa, u32);
 
         return bv;
     }
@@ -466,7 +479,7 @@ test "BitVector" {
     try testBitVector(&bv, actual);
 }
 
-test "BitVector save & load" {
+test "BitVector write & map" {
     const gpa = std.testing.allocator;
 
     var bv, const actual = try newBitVector(gpa, 1024 * 1024);
@@ -482,8 +495,33 @@ test "BitVector save & load" {
 
     try bv.write(&writer);
 
-    var mapper = Mapper.fromBytes(allocating_w.written());
+    var mapper = Mapper.init(allocating_w.written());
     const mapped = BitVector.map(&mapper);
 
     try testBitVector(&mapped, actual);
+}
+
+test "BitVector write & read" {
+    const gpa = std.testing.allocator;
+
+    var bv, const actual = try newBitVector(gpa, 1024 * 1024);
+    defer bv.deinit(gpa);
+    defer gpa.free(actual);
+
+    try bv.build(gpa, true, true);
+
+    var allocating_w = std.Io.Writer.Allocating.init(gpa);
+    defer allocating_w.deinit();
+
+    var writer = Writer.init(&allocating_w.writer);
+
+    try bv.write(&writer);
+
+    var io_reader: std.Io.Reader = .fixed(allocating_w.written());
+    var marisa_reader: Reader = .init(&io_reader);
+
+    var read = try BitVector.read(gpa, &marisa_reader);
+    defer read.deinit(gpa);
+
+    try testBitVector(&read, actual);
 }

@@ -4,6 +4,7 @@ const std = @import("std");
 
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
+const Reader = @import("mapper.zig").Reader;
 
 pub const FlatVector = struct {
     const Unit = u64;
@@ -63,20 +64,27 @@ pub const FlatVector = struct {
     }
 
     pub fn map(mapper: *Mapper) FlatVector {
-        const units = mapper.mapVector(Unit);
-        const value_size: u32 = mapper.map(u32);
+        var fv: FlatVector = .empty;
 
-        std.debug.assert(value_size <= 32);
+        fv.units = mapper.mapArrayList(Unit);
+        fv.value_size = mapper.map(u32);
 
-        const mask: u32 = mapper.map(u32);
-        const size: u64 = mapper.map(u64);
+        std.debug.assert(fv.value_size <= 32);
 
-        return .{
-            .units = units,
-            .value_size = value_size,
-            .mask = mask,
-            .size = @intCast(size),
-        };
+        fv.mask = mapper.map(u32);
+        fv.size = mapper.map(u64);
+        return fv;
+    }
+
+    pub fn read(gpa: std.mem.Allocator, reader: *Reader) !FlatVector {
+        var fv: FlatVector = .empty;
+        fv.units = try reader.readArrayList(gpa, Unit);
+        fv.value_size = try reader.read(u32);
+        std.debug.assert(fv.value_size <= 32);
+
+        fv.mask = try reader.read(u32);
+        fv.size = try reader.read(u64);
+        return fv;
     }
 
     pub fn write(self: *FlatVector, writer: *Writer) !void {
@@ -129,7 +137,7 @@ pub const FlatVector = struct {
     }
 };
 
-test "FlatVector" {
+test FlatVector {
     const allocator = std.testing.allocator;
     const expectEqual = std.testing.expectEqual;
 
@@ -175,24 +183,76 @@ test "FlatVector" {
     vec.deinit(allocator);
 }
 
-test "FlatVector random numbers" {
-    const allocator = std.testing.allocator;
-    const expectEqual = std.testing.expectEqual;
-
+fn randomValues(gpa: std.mem.Allocator) !std.ArrayList(u32) {
     var values: std.ArrayList(u32) = .empty;
-    defer values.deinit(allocator);
 
     var r = std.Random.DefaultPrng.init(std.testing.random_seed);
     const random = r.random();
     for (0..10000) |_| {
-        try values.append(allocator, random.int(u32));
+        try values.append(gpa, random.int(u32));
     }
+    return values;
+}
 
-    var vec: FlatVector = try .init(allocator, values.items);
-    defer vec.deinit(allocator);
-
-    try expectEqual(values.items.len, vec.size);
-    for (0..10000) |i| {
-        try expectEqual(values.items[i], vec.get(i));
+fn testFlatVec(fv: *const FlatVector, actual: []u32) !void {
+    try std.testing.expectEqual(actual.len, fv.size);
+    for (actual, 0..) |v, i| {
+        try std.testing.expectEqual(v, fv.get(i));
     }
+}
+
+test "FlatVector random numbers" {
+    const gpa = std.testing.allocator;
+
+    var values = try randomValues(gpa);
+    defer values.deinit(gpa);
+
+    var vec: FlatVector = try .init(gpa, values.items);
+    defer vec.deinit(gpa);
+}
+
+test "FlatVector write & map" {
+    const gpa = std.testing.allocator;
+
+    var values = try randomValues(gpa);
+    defer values.deinit(gpa);
+
+    var vec: FlatVector = try .init(gpa, values.items);
+    defer vec.deinit(gpa);
+
+    var a_writer: std.Io.Writer.Allocating = .init(gpa);
+    defer a_writer.deinit();
+    var marisa_writer: Writer = .init(&a_writer.writer);
+
+    try vec.write(&marisa_writer);
+
+    var mapper: Mapper = .init(a_writer.written());
+
+    var read_vec: FlatVector = .map(&mapper);
+
+    try testFlatVec(&read_vec, values.items);
+}
+
+test "FlatVector write & read" {
+    const gpa = std.testing.allocator;
+
+    var values = try randomValues(gpa);
+    defer values.deinit(gpa);
+
+    var vec: FlatVector = try .init(gpa, values.items);
+    defer vec.deinit(gpa);
+
+    var a_writer: std.Io.Writer.Allocating = .init(gpa);
+    defer a_writer.deinit();
+
+    var marisa_writer: Writer = .init(&a_writer.writer);
+
+    try vec.write(&marisa_writer);
+
+    var io_reader = std.Io.Reader.fixed(a_writer.written());
+    var marisa_reader: Reader = .init(&io_reader);
+
+    var read_vec: FlatVector = try .read(gpa, &marisa_reader);
+    defer read_vec.deinit(gpa);
+    try testFlatVec(&read_vec, values.items);
 }

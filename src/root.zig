@@ -13,4 +13,5 @@ test {
     std.testing.refAllDecls(@import("marisa_trie.zig"));
     std.testing.refAllDecls(@import("flat_vector.zig"));
     std.testing.refAllDecls(@import("bit_vector.zig"));
+    std.testing.refAllDecls(@import("tail.zig"));
 }

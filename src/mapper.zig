@@ -1,26 +1,16 @@
 const std = @import("std");
 
+const marisa_header = "We love Marisa.\x00";
+
 /// Abstraction over where bytes are stored. This can be an mmap'd file or just a byte slice.
 pub const Mapper = struct {
-    mmap: ?std.Io.File.MemoryMap,
     ptr: [*]u8 align(1),
     avail: u64,
 
-    pub fn fromBytes(bytes: []u8) Mapper {
-        return .{ .mmap = null, .ptr = @ptrCast(bytes.ptr), .avail = @intCast(bytes.len) };
+    pub fn init(bytes: []u8) Mapper {
+        return .{ .ptr = @ptrCast(bytes.ptr), .avail = @intCast(bytes.len) };
     }
 
-    pub fn fromFile(io: std.Io, file: std.Io.File) !Mapper {
-        const file_size = (try file.stat(io)).size;
-
-        var mmap = try file.createMemoryMap(io, .{
-            .len = @intCast(file_size),
-            .protection = .{ .read = true },
-        });
-        try mmap.read(io);
-
-        return .{ .mmap = mmap, .avail = file_size, .ptr = @ptrCast(mmap.memory.ptr) };
-    }
     pub fn map(self: *Mapper, comptime T: type) T {
         // Here we need to make sure that ptr actually has the alignment that the type is expecting
         const ptr: *const T = @ptrCast(@alignCast(self.ptr));
@@ -37,10 +27,13 @@ pub const Mapper = struct {
     }
 
     pub fn mapHeader(self: *Mapper) void {
-        _ = self.mapN(u8, 16);
+        const header = self.mapN(u8, 16);
+        if (!std.mem.eql(u8, header, marisa_header)) {
+            @panic("Invalid header in input");
+        }
     }
 
-    pub fn mapVector(self: *Mapper, comptime T: type) std.ArrayList(T) {
+    pub fn mapArrayList(self: *Mapper, comptime T: type) std.ArrayList(T) {
         const total_size: usize = @intCast(self.map(u64));
 
         std.debug.assert(total_size % @sizeOf(T) == 0);
@@ -58,12 +51,6 @@ pub const Mapper = struct {
     fn seek(self: *Mapper, size: usize) void {
         _ = self.mapN(u8, size);
     }
-
-    fn deinit(self: *Mapper, io: std.Io) void {
-        if (self.mmap) |mmap| {
-            mmap.destroy(io);
-        }
-    }
 };
 
 /// Wraps std.Io.Writer
@@ -74,11 +61,11 @@ pub const Writer = struct {
         return .{ .writer = writer };
     }
 
-    pub fn writeInt(self: *Writer, comptime T: type, value: T) !void {
+    pub fn writeInt(self: Writer, comptime T: type, value: T) !void {
         return self.writer.writeInt(T, value, .native); // TODO: what endianness should we use?
     }
 
-    pub fn writeArrayList(self: *Writer, comptime T: type, value: std.ArrayList(T)) !void {
+    pub fn writeArrayList(self: Writer, comptime T: type, value: std.ArrayList(T)) !void {
         const total_size: u64 = @intCast(value.items.len * @sizeOf(T));
         try self.writeInt(u64, total_size);
 
@@ -88,5 +75,44 @@ pub const Writer = struct {
         // Write zero-padding to align to 8 bytes
         const padding: u64 = (8 - (total_size % 8)) % 8;
         try self.writer.splatByteAll(0, @intCast(padding));
+    }
+};
+
+/// Wraps std.Io.Reader
+pub const Reader = struct {
+    reader: *std.Io.Reader,
+
+    pub fn init(reader: *std.Io.Reader) Reader {
+        return .{ .reader = reader };
+    }
+
+    pub fn read(self: Reader, comptime T: type) !T {
+        var buf: [@sizeOf(T)]u8 align(@sizeOf(T)) = undefined;
+        try self.reader.readSliceAll(&buf);
+        return @as(*T, @ptrCast(&buf)).*;
+    }
+
+    pub fn readN(self: Reader, comptime T: type, gpa: std.mem.Allocator, num_objs: usize) ![]T {
+        var items = try gpa.alloc(T, num_objs);
+        try self.reader.readSliceAll(@ptrCast(items[0..num_objs]));
+
+        return items;
+    }
+
+    pub fn readHeader(self: Reader) !void {
+        const header = try self.reader.take(16);
+        if (!std.mem.eql(u8, header, marisa_header)) {
+            @panic("Invalid header in input");
+        }
+    }
+
+    pub fn readArrayList(self: Reader, gpa: std.mem.Allocator, comptime T: type) !std.ArrayList(T) {
+        const total_size = try self.reader.takeInt(u64, .native);
+        const num_objs = total_size / @sizeOf(T);
+        const items = try self.readN(T, gpa, num_objs);
+
+        _ = try self.reader.discardShort((8 - (total_size % 8)) % 8);
+
+        return .fromOwnedSlice(items);
     }
 };

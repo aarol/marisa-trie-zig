@@ -6,6 +6,7 @@ const LookupState = @import("agent.zig").LookupState;
 const PredictiveSearchAgent = @import("agent.zig").PredictiveSearchAgent;
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
+const Reader = @import("mapper.zig").Reader;
 
 /// Packs all tail strings into a compact byte buffer, merging suffixes
 pub const Tail = struct {
@@ -60,9 +61,16 @@ pub const Tail = struct {
     }
 
     pub fn map(mapper: *Mapper) Tail {
-        const buf = mapper.mapVector(u8);
+        const buf = mapper.mapArrayList(u8);
         const end_flags = BitVector.map(mapper);
         return .{ .buf = buf, .end_flags = end_flags };
+    }
+
+    pub fn read(gpa: std.mem.Allocator, reader: *Reader) !Tail {
+        var tail: Tail = .empty;
+        tail.buf = try reader.readArrayList(gpa, u8);
+        tail.end_flags = try BitVector.read(gpa, reader);
+        return tail;
     }
 
     pub fn write(self: *Tail, writer: *Writer) !void {
@@ -82,11 +90,6 @@ pub const Tail = struct {
     }
     pub fn total_size(self: Tail) usize {
         return self.buf.items.len + self.end_flags.size;
-    }
-
-    pub fn io_size(self: Tail) usize {
-        const buf_size = @sizeOf(u64) + ((self.total_size() + 7) & ~@as(usize, 0x07));
-        return buf_size;
     }
 
     pub fn restore(self: Tail, state: *LookupState, offset_: usize) !void {
