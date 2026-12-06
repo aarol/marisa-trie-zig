@@ -4,6 +4,7 @@ const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
 const Reader = @import("mapper.zig").Reader;
 const RankIndex = @import("rank_index.zig").RankIndex;
+const FlatVector = @import("flat_vector.zig").FlatVector;
 
 pub const BitVector = struct {
     const Unit = u64;
@@ -16,11 +17,14 @@ pub const BitVector = struct {
     select0s: std.ArrayList(u32),
     select1s: std.ArrayList(u32),
 
+    new_ranks: Rank,
+
     pub const empty: BitVector = .{
         .units = .empty,
         .ranks = .empty,
         .select0s = .empty,
         .select1s = .empty,
+        .new_ranks = .empty,
     };
 
     pub fn append(self: *BitVector, allocator: std.mem.Allocator, bit: u1) !void {
@@ -81,26 +85,19 @@ pub const BitVector = struct {
         return @intFromBool(self.units.items[i / WordSize] & @as(Unit, 1) << @intCast(i % WordSize) != 0);
     }
 
-    pub fn build(self: *BitVector, allocator: std.mem.Allocator, enables_select0: bool, enables_select1: bool) !void {
-        var temp: BitVector = .empty;
-        try temp.build_index(self, allocator, enables_select0, enables_select1);
+    pub fn build(self: *BitVector, gpa: std.mem.Allocator, enables_select0: bool, enables_select1: bool) !void {
+        self.new_ranks = try .build(gpa, self.units.items, enables_select1);
 
-        try self.units.shrinkToLen(allocator);
-        std.mem.swap(std.ArrayList(Unit), &self.units, &temp.units);
-        std.mem.swap(BitVector, self, &temp);
-    }
+        const num_bits = self.size;
 
-    fn build_index(self: *BitVector, bv: *BitVector, allocator: std.mem.Allocator, enables_select0: bool, enables_select1: bool) !void {
-        const num_bits = bv.size;
-
-        const old_ranks_len = self.ranks.items.len;
-        try self.ranks.resize(allocator, (num_bits / 512) + @intFromBool((num_bits % 512) != 0) + 1);
-        @memset(self.ranks.items[old_ranks_len..], .{ .rel_hi = 0, .rel_lo = 0 });
+        const capacity = (num_bits / 512) + @intFromBool((num_bits % 512) != 0) + 1;
+        self.ranks = try .initCapacity(gpa, capacity);
+        self.ranks.items.len = capacity;
 
         var num_0s: usize = 0;
         var num_1s: usize = 0;
 
-        const num_units = bv.units.items.len;
+        const num_units = self.units.items.len;
         for (0..num_units) |unit_id| {
             const bit_id = unit_id * WordSize;
 
@@ -135,7 +132,7 @@ pub const BitVector = struct {
                     else => unreachable,
                 }
 
-                const unit = bv.units.items[unit_id];
+                const unit = self.units.items[unit_id];
 
                 // push_back resizes with 0, so the high bits of the last unit are 0 and
                 // do not affect the 1s count.
@@ -155,7 +152,7 @@ pub const BitVector = struct {
                         // select0s_ is uint32_t, but select_bit returns size_t, so cast to
                         // suppress narrowing conversion warning.  push_back checks the
                         // size, so there is no truncation here.
-                        try self.select0s.append(allocator, @intCast(select_bit(zero_bit_id, bit_id, ~unit)));
+                        try self.select0s.append(gpa, @intCast(select_bit(zero_bit_id, bit_id, ~unit)));
                     }
                     num_0s += unit_num_0s;
                 }
@@ -163,7 +160,7 @@ pub const BitVector = struct {
                     // wrapping subtraction
                     const one_bit_id = (0 -% num_1s) % 512;
                     if (unit_num_1s > one_bit_id) {
-                        try self.select1s.append(allocator, @intCast(select_bit(one_bit_id, bit_id, unit)));
+                        try self.select1s.append(gpa, @intCast(select_bit(one_bit_id, bit_id, unit)));
                     }
                 }
                 num_1s += unit_num_1s;
@@ -206,17 +203,18 @@ pub const BitVector = struct {
         }
 
         self.size = num_bits;
-        self.num_1s = bv.num_1s;
+        self.num_1s = self.num_1s;
         self.ranks.lastPtr().?.abs = @intCast(num_1s);
 
         if (enables_select0) {
-            try self.select0s.append(allocator, @intCast(num_bits));
-            try self.select0s.shrinkToLen(allocator);
+            try self.select0s.append(gpa, @intCast(num_bits));
+            try self.select0s.shrinkToLen(gpa);
         }
         if (enables_select1) {
-            try self.select1s.append(allocator, @intCast(num_bits));
-            try self.select1s.shrinkToLen(allocator);
+            try self.select1s.append(gpa, @intCast(num_bits));
+            try self.select1s.shrinkToLen(gpa);
         }
+        try self.units.shrinkToLen(gpa);
     }
 
     fn select_bit(i_in: usize, bit_id: usize, unit_in: u64) usize {
@@ -293,7 +291,15 @@ pub const BitVector = struct {
         return offset;
     }
 
-    pub fn select1(self: *const BitVector, i_: usize) usize {
+    pub fn rank1New(self: *const BitVector, i: usize) usize {
+        return self.new_ranks.rank1(i);
+    }
+
+    pub fn select1(self: *const BitVector, i: usize) usize {
+        return self.new_ranks.select1(i);
+    }
+
+    pub fn select1_old(self: *const BitVector, i_: usize) usize {
         var i = i_;
         std.debug.assert(self.select1s.items.len > 0);
         std.debug.assert(i < self.num_1s);
@@ -357,7 +363,11 @@ pub const BitVector = struct {
         return select_bit(i, unit_id * 64, self.units.items[unit_id]);
     }
 
-    pub fn select0(self: *const BitVector, i_: usize) usize {
+    pub fn select0(self: *const BitVector, i: usize) usize {
+        return self.new_ranks.select0(i);
+    }
+
+    pub fn select0_old(self: *const BitVector, i_: usize) usize {
         var i = i_;
         std.debug.assert(self.select0s.items.len > 0);
         std.debug.assert(i < (self.size - self.num_1s));
@@ -427,11 +437,215 @@ pub const BitVector = struct {
         return units_size + ranks_size + selects_size;
     }
 
-    pub fn deinit(self: *BitVector, allocator: std.mem.Allocator) void {
-        self.units.deinit(allocator);
-        self.ranks.deinit(allocator);
-        self.select0s.deinit(allocator);
-        self.select1s.deinit(allocator);
+    pub fn deinit(self: *BitVector, gpa: std.mem.Allocator) void {
+        self.units.deinit(gpa);
+        self.ranks.deinit(gpa);
+        self.select0s.deinit(gpa);
+        self.select1s.deinit(gpa);
+        self.new_ranks.deinit(gpa);
+    }
+};
+
+// CS-poppy, as in https://arxiv.org/html/2206.01149v2#bib.bib19
+// A rank block is 2048 bytes, each sub-block is 8 bytes -> maximum of 8 popcounts per rank query
+// Around 3.51 % of additional overhead over just storing the bitvector.
+// This is a lot more compact than the original structure used by c++ marisa which had around 16% overhead.
+const RankBlock = packed struct(u64) {
+    abs: u32 = 0, // Total number of set before this block
+    c0: u10 = 0, // Number of bits in sub-block 0, 0-511
+    c1: u10 = 0, // Number of bits in sub-block 1, 512-1023
+    c2: u10 = 0, // Number of bits in sub-block 2, 1024-1535
+    // (don't need to store c3 as there are no blocks after it)
+    _pad: u2 = 0,
+};
+
+const Rank = struct {
+    const Unit = u64;
+
+    ranks: []const RankBlock,
+    // Stores the block index of the every 8192:th 1-bit
+    select1s: []const u32,
+    units: []const Unit,
+
+    pub const empty: Rank = .{ .ranks = &.{}, .units = &.{}, .select1s = &.{} };
+
+    fn build(gpa: std.mem.Allocator, units: []const Unit, enable_select1: bool) !Rank {
+        var ranks: std.ArrayList(RankBlock) = .empty;
+
+        var select1s: std.ArrayList(u32) = .empty;
+        if (enable_select1) try select1s.append(gpa, 0);
+
+        var num_1s: u32 = 0;
+        var rank: RankBlock = .{};
+
+        for (units, 0..) |unit, i| {
+            if (i > 0 and i % 32 == 0) {
+                try ranks.append(gpa, rank);
+                rank = .{ .abs = num_1s };
+
+                if (enable_select1 and num_1s > 8192 * select1s.items.len) {
+                    try select1s.append(gpa, @intCast(i / 32 - 1));
+                }
+            }
+
+            const block_i = i % 32;
+            if (block_i > 0 and block_i % 8 == 0) {
+                switch (block_i / 8) {
+                    1 => rank.c0 = @intCast(num_1s - rank.abs),
+                    2 => rank.c1 = @intCast(num_1s - rank.c0 - rank.abs),
+                    3 => rank.c2 = @intCast(num_1s - rank.c1 - rank.c0 - rank.abs),
+                    else => unreachable,
+                }
+            }
+
+            num_1s += @popCount(unit);
+        }
+        if (units.len > 0) {
+            try ranks.append(gpa, rank);
+        }
+        try ranks.append(gpa, .{ .abs = num_1s });
+
+        if (enable_select1) {
+            if (num_1s > 8192 * select1s.items.len) {
+                try select1s.append(gpa, @intCast(ranks.items.len / 32 - 2));
+            }
+            try select1s.append(gpa, @intCast(ranks.items.len - 1));
+        }
+
+        return .{
+            .ranks = try ranks.toOwnedSlice(gpa),
+            .units = units,
+            .select1s = try select1s.toOwnedSlice(gpa),
+        };
+    }
+
+    fn rank1(self: *const Rank, i: usize) usize {
+        const block = self.ranks[i / 2048];
+        var rank: usize = block.abs;
+
+        switch ((i / 512) % 4) {
+            0 => {},
+            1 => rank += block.c0,
+            2 => rank += @as(usize, block.c0) + block.c1,
+            3 => rank += @as(usize, block.c0) + block.c1 + block.c2,
+            else => unreachable,
+        }
+
+        const sub_block_start = (i / 512) * 8;
+        const target_word = i / 64;
+
+        for (self.units[sub_block_start..target_word]) |w| {
+            rank += @popCount(w);
+        }
+
+        if (i % 64 != 0) {
+            const mask = (@as(Unit, 1) << @truncate(i % 64)) - 1;
+            rank += @popCount(self.units[target_word] & mask);
+        }
+        return rank;
+    }
+
+    fn select1(self: *const Rank, i: usize) usize {
+        var begin = self.select1s[i / 8192];
+        var end = @min(self.select1s[i / 8192 + 1] + 1, self.ranks.len - 1);
+
+        if (end - begin <= 10) {
+            while (i >= self.ranks[begin + 1].abs) begin += 1;
+        } else {
+            while (begin + 1 < end) {
+                const middle = (begin + end) / 2;
+                if (i < self.ranks[middle].abs) {
+                    end = middle;
+                } else {
+                    begin = middle;
+                }
+            }
+        }
+        const block_id = begin;
+        const block = self.ranks[block_id];
+        var rem = i - self.ranks[block_id].abs;
+        var sub: usize = 0;
+        if (rem >= block.c0) {
+            rem -= block.c0;
+            sub = 1;
+            if (rem >= block.c1) {
+                rem -= block.c1;
+                sub = 2;
+                if (rem >= block.c2) {
+                    rem -= block.c2;
+                    sub = 3;
+                }
+            }
+        }
+        var word_id = block_id * 32 + sub * 8;
+        while (true) {
+            const cnt = @popCount(self.units[word_id]);
+            if (rem < cnt) break;
+            rem -= cnt;
+            word_id += 1;
+        }
+        return word_id + select_bit(rem, self.units[word_id]);
+    }
+
+    fn select0(self: *const Rank, i: usize) usize {
+        var begin: usize = 0;
+        var end = self.ranks.len - 1;
+
+        while (begin + 1 < end) {
+            const middle = (begin + end) / 2;
+            const zeros_before = (middle * 2048) - self.ranks[middle].abs;
+            if (i < zeros_before) {
+                end = middle;
+            } else {
+                begin = middle;
+            }
+        }
+        const block_id = begin;
+        const block = self.ranks[block_id];
+        var rem = i - ((block_id * 2048) - self.ranks[block_id].abs);
+        var sub: usize = 0;
+        if (rem >= 512 - block.c0) {
+            rem -= 512 - block.c0;
+            sub = 1;
+            if (rem >= 512 - block.c1) {
+                rem -= 512 - block.c1;
+                sub = 2;
+                if (rem >= 512 - block.c2) {
+                    rem -= 512 - block.c2;
+                    sub = 3;
+                }
+            }
+        }
+        var word_id = block_id * 32 + sub * 8;
+        while (true) {
+            const cnt = 64 - @popCount(self.units[word_id]);
+            if (rem < cnt) break;
+            rem -= cnt;
+            word_id += 1;
+        }
+        return word_id + select_bit(rem, ~self.units[word_id]);
+    }
+
+    /// Run 'select1' on a single 64-bit word.
+    fn select_bit(i_in: usize, unit: u64) usize {
+        const bytes: @Vector(8, u8) = @bitCast(unit);
+        const counts: [8]u8 = @popCount(bytes);
+
+        var rem = i_in;
+        var byte_idx: usize = 0;
+        while (rem >= counts[byte_idx]) : (byte_idx += 1) {
+            rem -= counts[byte_idx];
+        }
+
+        // Clear the lowest `rem` set bits in that byte, then @ctz:
+        var b: u8 = @as([8]u8, bytes)[byte_idx];
+        for (0..rem) |_| b &= b - 1;
+        return byte_idx * 8 + @ctz(b);
+    }
+
+    fn deinit(self: *Rank, gpa: std.mem.Allocator) void {
+        gpa.free(self.ranks);
+        gpa.free(self.select1s);
     }
 };
 
@@ -454,17 +668,23 @@ fn newBitVector(gpa: std.mem.Allocator, size: usize) !struct { BitVector, []u1 }
 
 fn testBitVector(bv: *const BitVector, actual: []u1) !void {
     var total_num1s: usize = 0;
+    var total_num0s: usize = 0;
     try std.testing.expectEqual(actual.len, bv.size);
+
     for (0..bv.size) |i| {
         try std.testing.expectEqual(actual[i], bv.get(i));
-
         try std.testing.expectEqual(total_num1s, bv.rank1(i));
 
-        // [1 0 1 0 1 1 0 1]
-
-        if (actual[i] == 1) total_num1s += 1;
+        if (actual[i] == 1) {
+            try std.testing.expectEqual(i, bv.select1(total_num1s));
+            total_num1s += 1;
+        } else {
+            try std.testing.expectEqual(i, bv.select0(total_num1s));
+            total_num0s += 1;
+        }
     }
     try std.testing.expectEqual(total_num1s, bv.num_1s);
+    try std.testing.expectEqual(total_num1s, bv.rank1(bv.size));
 }
 
 test "BitVector" {

@@ -1,8 +1,8 @@
 const std = @import("std");
 
 const BitVector = @import("bit_vector.zig").BitVector;
-const Entry = @import("entry.zig").Entry;
 const Tail = @import("tail.zig").Tail;
+const Entry = @import("tail.zig").Entry;
 const Key = @import("key.zig").Key;
 const LookupState = @import("agent.zig").LookupState;
 const PredictiveSearchAgent = @import("agent.zig").PredictiveSearchAgent;
