@@ -33,7 +33,7 @@ pub const Mapper = struct {
         }
     }
 
-    pub fn mapArrayList(self: *Mapper, comptime T: type) std.ArrayList(T) {
+    pub fn mapSlice(self: *Mapper, comptime T: type) []T {
         const total_size: usize = @intCast(self.map(u64));
 
         std.debug.assert(total_size % @sizeOf(T) == 0);
@@ -41,9 +41,13 @@ pub const Mapper = struct {
         const size = total_size / @sizeOf(T);
         const objs = self.mapN(T, size);
         self.seek((8 - (total_size % 8)) % 8);
+        return objs;
+    }
 
+    pub fn mapArrayList(self: *Mapper, comptime T: type) std.ArrayList(T) {
+        const objs = self.mapSlice(T);
         var buf: std.ArrayList(T) = .initBuffer(objs);
-        buf.items.len = size;
+        buf.items.len = objs.len;
 
         return buf;
     }
@@ -65,11 +69,11 @@ pub const Writer = struct {
         return self.writer.writeInt(T, value, .native); // TODO: what endianness should we use?
     }
 
-    pub fn writeArrayList(self: Writer, comptime T: type, value: std.ArrayList(T)) !void {
-        const total_size: u64 = @intCast(value.items.len * @sizeOf(T));
+    pub fn writeSlice(self: Writer, comptime T: type, value: []const T) !void {
+        const total_size: u64 = @intCast(value.len * @sizeOf(T));
         try self.writeInt(u64, total_size);
 
-        const items: [*]u8 = @ptrCast(value.items.ptr);
+        const items: [*]const u8 = @ptrCast(value.ptr);
         try self.writer.writeAll(items[0..@intCast(total_size)]);
 
         // Write zero-padding to align to 8 bytes
@@ -106,13 +110,13 @@ pub const Reader = struct {
         }
     }
 
-    pub fn readArrayList(self: Reader, gpa: std.mem.Allocator, comptime T: type) !std.ArrayList(T) {
+    pub fn readSlice(self: Reader, gpa: std.mem.Allocator, comptime T: type) ![]T {
         const total_size = try self.reader.takeInt(u64, .native);
         const num_objs = total_size / @sizeOf(T);
         const items = try self.readN(T, gpa, num_objs);
 
         _ = try self.reader.discardShort((8 - (total_size % 8)) % 8);
 
-        return .fromOwnedSlice(items);
+        return items;
     }
 };

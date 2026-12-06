@@ -275,7 +275,7 @@ const LoudsTrie = struct {
         trie.louds = try BitVector.read(gpa, reader);
         trie.terminal_flags = try BitVector.read(gpa, reader);
         trie.link_flags = try BitVector.read(gpa, reader);
-        trie.bases = try reader.readArrayList(gpa, u8);
+        trie.bases = .fromOwnedSlice(try reader.readSlice(gpa, u8));
         trie.extras = try FlatVector.read(gpa, reader);
         trie.tail = try Tail.read(gpa, reader);
 
@@ -294,7 +294,7 @@ const LoudsTrie = struct {
         try self.louds.write(writer);
         try self.terminal_flags.write(writer);
         try self.link_flags.write(writer);
-        try writer.writeArrayList(u8, self.bases);
+        try writer.writeSlice(u8, self.bases.items);
         try self.extras.write(writer);
         var empty_tail: Tail = .empty;
         try (self.tail orelse empty_tail).write(writer);
@@ -496,7 +496,7 @@ const LoudsTrie = struct {
     }
 
     fn build_next_trie(self: *LoudsTrie, comptime KeyT: type, allocator: std.mem.Allocator, keys: *std.ArrayList(KeyT), terminals: *std.ArrayList(u32), config: Config, trie_id: usize) !void {
-        if (trie_id == config.num_tries) {
+        if (trie_id >= config.num_tries) {
             var entries: std.ArrayList(Entry) = .empty;
             defer entries.deinit(allocator);
             try entries.resize(allocator, keys.items.len);

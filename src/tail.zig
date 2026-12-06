@@ -67,13 +67,13 @@ pub const Tail = struct {
 
     pub fn read(gpa: std.mem.Allocator, reader: *Reader) !Tail {
         var tail: Tail = .empty;
-        tail.buf = try reader.readArrayList(gpa, u8);
+        tail.buf = .fromOwnedSlice(try reader.readSlice(gpa, u8));
         tail.end_flags = try BitVector.read(gpa, reader);
         return tail;
     }
 
     pub fn write(self: *Tail, writer: *Writer) !void {
-        try writer.writeArrayList(u8, self.buf);
+        try writer.writeSlice(u8, self.buf.items);
         try self.end_flags.write(writer);
     }
 

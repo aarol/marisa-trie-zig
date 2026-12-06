@@ -51,32 +51,26 @@ pub const BitVector = struct {
         bv.num_1s = mapper.map(u32);
         std.debug.assert(bv.num_1s <= bv.size);
 
-        bv.ranks = mapper.mapArrayList(RankIndex);
-        bv.select0s = mapper.mapArrayList(u32);
-        bv.select1s = mapper.mapArrayList(u32);
+        bv.new_ranks = Rank.map(mapper, bv.units.items);
 
         return bv;
     }
 
     pub fn read(gpa: std.mem.Allocator, reader: *Reader) !BitVector {
         var bv: BitVector = .empty;
-        bv.units = try reader.readArrayList(gpa, Unit);
+        bv.units = .fromOwnedSlice(try reader.readSlice(gpa, Unit));
         bv.size = try reader.read(u32);
         bv.num_1s = try reader.read(u32);
-        bv.ranks = try reader.readArrayList(gpa, RankIndex);
-        bv.select0s = try reader.readArrayList(gpa, u32);
-        bv.select1s = try reader.readArrayList(gpa, u32);
+        bv.new_ranks = try Rank.read(gpa, reader, bv.units.items);
 
         return bv;
     }
 
     pub fn write(self: *BitVector, writer: *Writer) !void {
-        try writer.writeArrayList(Unit, self.units);
+        try writer.writeSlice(Unit, self.units.items);
         try writer.writeInt(u32, @intCast(self.size));
         try writer.writeInt(u32, @intCast(self.num_1s));
-        try writer.writeArrayList(RankIndex, self.ranks);
-        try writer.writeArrayList(u32, self.select0s);
-        try writer.writeArrayList(u32, self.select1s);
+        try self.new_ranks.write(writer);
     }
 
     pub fn get(self: *const BitVector, i: usize) u1 {
@@ -214,7 +208,6 @@ pub const BitVector = struct {
             try self.select1s.append(gpa, @intCast(num_bits));
             try self.select1s.shrinkToLen(gpa);
         }
-        try self.units.shrinkToLen(gpa);
     }
 
     fn select_bit(i_in: usize, bit_id: usize, unit_in: u64) usize {
@@ -267,7 +260,7 @@ pub const BitVector = struct {
         return pos;
     }
 
-    pub fn rank1(self: *const BitVector, i: usize) usize {
+    pub fn rank1_old(self: *const BitVector, i: usize) usize {
         std.debug.assert(self.ranks.items.len > 0);
         std.debug.assert(i <= self.size);
 
@@ -291,7 +284,7 @@ pub const BitVector = struct {
         return offset;
     }
 
-    pub fn rank1New(self: *const BitVector, i: usize) usize {
+    pub fn rank1(self: *const BitVector, i: usize) usize {
         return self.new_ranks.rank1(i);
     }
 
@@ -479,35 +472,43 @@ const Rank = struct {
         var rank: RankBlock = .{};
 
         for (units, 0..) |unit, i| {
-            if (i > 0 and i % 32 == 0) {
+            num_1s += @popCount(unit);
+
+            const next = i + 1;
+            if (next % 32 == 0) {
+                // If the next unit is in a different block, write this block
                 try ranks.append(gpa, rank);
                 rank = .{ .abs = num_1s };
 
                 if (enable_select1 and num_1s > 8192 * select1s.items.len) {
-                    try select1s.append(gpa, @intCast(i / 32 - 1));
+                    try select1s.append(gpa, @intCast(i / 32));
                 }
-            }
-
-            const block_i = i % 32;
-            if (block_i > 0 and block_i % 8 == 0) {
-                switch (block_i / 8) {
+            } else if (next % 8 == 0) {
+                // else if the next unit is in a different sub-block, write the current sub block
+                switch ((next % 32) / 8) {
                     1 => rank.c0 = @intCast(num_1s - rank.abs),
                     2 => rank.c1 = @intCast(num_1s - rank.c0 - rank.abs),
                     3 => rank.c2 = @intCast(num_1s - rank.c1 - rank.c0 - rank.abs),
                     else => unreachable,
                 }
             }
-
-            num_1s += @popCount(unit);
         }
-        if (units.len > 0) {
+        // Append any leftover rank
+        if (units.len % 32 != 0) {
+            switch ((units.len % 32) / 8) {
+                0 => rank.c0 = @intCast(num_1s - rank.abs),
+                1 => rank.c1 = @intCast(num_1s - rank.c0 - rank.abs),
+                2 => rank.c2 = @intCast(num_1s - rank.c1 - rank.c0 - rank.abs),
+                3 => {},
+                else => unreachable,
+            }
             try ranks.append(gpa, rank);
         }
         try ranks.append(gpa, .{ .abs = num_1s });
 
         if (enable_select1) {
             if (num_1s > 8192 * select1s.items.len) {
-                try select1s.append(gpa, @intCast(ranks.items.len / 32 - 2));
+                try select1s.append(gpa, @intCast(ranks.items.len - 2));
             }
             try select1s.append(gpa, @intCast(ranks.items.len - 1));
         }
@@ -517,6 +518,27 @@ const Rank = struct {
             .units = units,
             .select1s = try select1s.toOwnedSlice(gpa),
         };
+    }
+
+    fn map(mapper: *Mapper, units: []const Unit) Rank {
+        var rank: Rank = .empty;
+        rank.ranks = mapper.mapSlice(RankBlock);
+        rank.units = units;
+        rank.select1s = mapper.mapSlice(u32);
+        return rank;
+    }
+
+    pub fn write(self: *Rank, writer: *Writer) !void {
+        try writer.writeSlice(RankBlock, self.ranks);
+        try writer.writeSlice(u32, self.select1s);
+    }
+
+    pub fn read(gpa: std.mem.Allocator, reader: *Reader, units: []const Unit) !Rank {
+        var rank: Rank = .empty;
+        rank.units = units;
+        rank.ranks = try reader.readSlice(gpa, RankBlock);
+        rank.select1s = try reader.readSlice(gpa, u32);
+        return rank;
     }
 
     fn rank1(self: *const Rank, i: usize) usize {
@@ -584,7 +606,7 @@ const Rank = struct {
             rem -= cnt;
             word_id += 1;
         }
-        return word_id + select_bit(rem, self.units[word_id]);
+        return word_id * 64 + select_bit(rem, self.units[word_id]);
     }
 
     fn select0(self: *const Rank, i: usize) usize {
@@ -623,7 +645,7 @@ const Rank = struct {
             rem -= cnt;
             word_id += 1;
         }
-        return word_id + select_bit(rem, ~self.units[word_id]);
+        return word_id * 64 + select_bit(rem, ~self.units[word_id]);
     }
 
     /// Run 'select1' on a single 64-bit word.
@@ -679,7 +701,7 @@ fn testBitVector(bv: *const BitVector, actual: []u1) !void {
             try std.testing.expectEqual(i, bv.select1(total_num1s));
             total_num1s += 1;
         } else {
-            try std.testing.expectEqual(i, bv.select0(total_num1s));
+            try std.testing.expectEqual(i, bv.select0(total_num0s));
             total_num0s += 1;
         }
     }

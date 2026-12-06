@@ -78,7 +78,7 @@ pub const FlatVector = struct {
 
     pub fn read(gpa: std.mem.Allocator, reader: *Reader) !FlatVector {
         var fv: FlatVector = .empty;
-        fv.units = try reader.readArrayList(gpa, Unit);
+        fv.units = .fromOwnedSlice(try reader.readSlice(gpa, Unit));
         fv.value_size = try reader.read(u32);
         std.debug.assert(fv.value_size <= 32);
 
@@ -88,7 +88,7 @@ pub const FlatVector = struct {
     }
 
     pub fn write(self: *FlatVector, writer: *Writer) !void {
-        try writer.writeArrayList(Unit, self.units);
+        try writer.writeSlice(Unit, self.units.items);
         try writer.writeInt(u32, @intCast(self.value_size));
         try writer.writeInt(u32, self.mask);
         try writer.writeInt(u64, self.size);

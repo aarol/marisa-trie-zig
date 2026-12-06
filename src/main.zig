@@ -14,7 +14,7 @@ const Command = enum {
 const BuildArgs = struct {
     keyset: []const u8 = "",
     output_file: []const u8 = "",
-    num_tries: u8 = 0,
+    num_tries: u8 = 3,
     node_order: marisa.NodeOrder = .weight_order,
 };
 
@@ -123,7 +123,6 @@ fn parse_args(arena: std.mem.Allocator, in_args: std.process.Args) error{ Invali
         .build => {
             var args: BuildArgs = .{};
             while (args_iter.next()) |arg| {
-                std.debug.print("arg: {s}\n", .{arg});
                 if (startsWith(arg, "--")) {
                     if (eql("--num-tries", arg)) {
                         const num_arg = args_iter.next() orelse @panic("Argument for --num-tries not provided");
