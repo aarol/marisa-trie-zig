@@ -4,5 +4,6 @@ zig-pkg/
 enwiki-latest-all-titles-in-ns0
 keyset*
 
+*.bin
 .zed
 .zig_test

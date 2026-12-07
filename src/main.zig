@@ -110,7 +110,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 // parse_args will allocate some argument strings to the provided arena
-fn parse_args(arena: std.mem.Allocator, in_args: std.process.Args) error{ InvalidCommand, OutOfMemory }!CmdArgs {
+fn parse_args(arena: std.mem.Allocator, in_args: std.process.Args) error{ InvalidCommand, OutOfMemory, Unexpected }!CmdArgs {
     var args_iter = try in_args.iterateAllocator(arena);
     defer args_iter.deinit();
 

@@ -113,9 +113,9 @@ pub const Reader = struct {
     pub fn readSlice(self: Reader, gpa: std.mem.Allocator, comptime T: type) ![]T {
         const total_size = try self.reader.takeInt(u64, .native);
         const num_objs = total_size / @sizeOf(T);
-        const items = try self.readN(T, gpa, num_objs);
+        const items = try self.readN(T, gpa, @intCast(num_objs));
 
-        _ = try self.reader.discardShort((8 - (total_size % 8)) % 8);
+        _ = try self.reader.discardShort(@intCast((8 - (total_size % 8)) % 8));
 
         return items;
     }

@@ -83,7 +83,7 @@ pub const FlatVector = struct {
         std.debug.assert(fv.value_size <= 32);
 
         fv.mask = try reader.read(u32);
-        fv.size = try reader.read(u64);
+        fv.size = @intCast(try reader.read(u64));
         return fv;
     }
 
