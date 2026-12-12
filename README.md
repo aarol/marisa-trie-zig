@@ -12,7 +12,7 @@ APIs for IO and the `std.mem.Allocator` interface to give the caller control ove
 ### TODO
 
 - Better error handling and tests
-- More compact rank/select
+- Documentation
 
 
 ## Background

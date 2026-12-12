@@ -107,86 +107,44 @@ pub const Tail = struct {
         }
     }
 
-    pub fn match(self: *const Tail, state: *LookupState, offset_: usize) bool {
+    pub fn match(self: *const Tail, state: *LookupState, offset: usize, eql: *const fn (a: []const u8, b: []const u8) bool) bool {
         std.debug.assert(self.buf.items.len > 0);
         std.debug.assert(state.query_pos < state.query.str.len);
-        var offset = offset_;
 
-        if (self.end_flags.size == 0) {
-            const ptr = self.buf.items.ptr + offset - state.query_pos;
-            while (true) {
-                if (ptr[state.query_pos] != state.query.str[state.query_pos]) {
-                    return false;
-                }
-                state.query_pos += 1;
-                if (ptr[state.query_pos] == 0) {
-                    return true;
-                }
-                if (state.query_pos >= state.query.str.len) {
-                    return false;
-                }
-            }
+        const tail_slice = if (self.end_flags.size == 0)
+            std.mem.sliceTo(self.buf.items[offset..], 0)
+        else blk: {
+            var end = offset;
+            while (self.end_flags.get(end) == 0) : (end += 1) {}
+            break :blk self.buf.items[offset .. end + 1];
+        };
+        if (state.query_pos + tail_slice.len > state.query.str.len) {
+            return false;
         }
-
-        while (true) {
-            if (self.buf.items[offset] != state.query.str[state.query_pos]) {
-                return false;
-            }
-
-            state.query_pos += 1;
-            if (self.end_flags.get(offset) == 1) {
-                return true;
-            }
-            offset += 1;
-            if (state.query_pos >= state.query.str.len) break;
+        if (!eql(tail_slice, state.query.str[state.query_pos .. state.query_pos + tail_slice.len])) {
+            return false;
         }
-        return false;
+        state.query_pos += tail_slice.len;
+        return true;
     }
 
-    pub fn prefixMatch(self: *const Tail, agent: *PredictiveSearchAgent, offset_: usize) !bool {
+    pub fn prefixMatch(self: *const Tail, agent: *PredictiveSearchAgent, offset: usize, eql: *const fn (a: []const u8, b: []const u8) bool) !bool {
         std.debug.assert(self.buf.items.len > 0);
-        var offset = offset_;
-
         var state: *LookupState = &agent.lookup;
-        if (self.end_flags.size == 0) {
-            var ptr = self.buf.items.ptr + offset - state.query_pos;
-            while (true) {
-                if (ptr[state.query_pos] != state.query.str[state.query_pos]) {
-                    return false;
-                }
-                try state.key_buf.?.append(ptr[state.query_pos]);
-                state.query_pos += 1;
-                if (ptr[state.query_pos] == 0) {
-                    return true;
-                }
-                if (state.query_pos >= state.query.str.len) break;
-            }
-            ptr += state.query_pos;
-            while (true) {
-                try state.key_buf.?.append(ptr[0]);
-                ptr += 1;
-                if (ptr[0] == 0) break;
-            }
-            return true;
-        }
 
-        while (true) {
-            if (self.buf.items[offset] != state.query.str[state.query_pos]) {
-                return false;
-            }
-            try state.key_buf.?.append(self.buf.items[offset]);
-            state.query_pos += 1;
-            if (self.end_flags.get(offset) == 1) {
-                return true;
-            }
-            offset += 1;
-            if (state.query_pos >= state.query.str.len) break;
+        const tail_slice = if (self.end_flags.size == 0) std.mem.sliceTo(self.buf.items[offset..], 0) else blk: {
+            var end = offset;
+            while (self.end_flags.get(end) == 0) : (end += 1) {}
+            break :blk self.buf.items[offset .. end + 1];
+        };
+
+        const remaining = state.query.str[state.query_pos..];
+        const cmp_len = @min(tail_slice.len, remaining.len);
+        if (!eql(tail_slice[0..cmp_len], remaining[0..cmp_len])) {
+            return false;
         }
-        while (true) {
-            try state.key_buf.?.append(self.buf.items[offset]);
-            if (self.end_flags.get(offset) == 1) break;
-            offset += 1;
-        }
+        try state.key_buf.?.appendSlice(tail_slice);
+        state.query_pos += cmp_len;
         return true;
     }
 

@@ -78,47 +78,88 @@ pub const MarisaTrie = struct {
         return self.trie.numNodes();
     }
 
-    /// Look up a key in the trie. Returns the id of the of key, or null if not found.
-    pub fn lookup(self: *const MarisaTrie, key: []const u8) ?usize {
-        return self.trie.lookup(key);
+    fn exactEql(a: []const u8, b: []const u8) bool {
+        return std.mem.eql(u8, a, b);
+    }
+    /// Returns the ID of the given key, or null if not found.
+    pub fn lookup(self: *const MarisaTrie, key: []const u8, case_sensitive: bool) ?usize {
+        if (case_sensitive) {
+            return self.lookupFn(key, exactEql);
+        } else {
+            return self.lookupFn(key, std.ascii.eqlIgnoreCase);
+        }
     }
 
-    /// From the ID of a key, look up the key.
-    pub fn reverseLookup(self: *const MarisaTrie, gpa: std.mem.Allocator, id: usize) !?[]u8 {
+    pub fn lookupFn(self: *const MarisaTrie, key: []const u8, comptime eql: fn (a: []const u8, b: []const u8) bool) ?usize {
+        return self.trie.lookup(key, 0, 0, eql);
+    }
+
+    pub fn reverseLookup(self: *const MarisaTrie, gpa: std.mem.Allocator, id: usize) std.mem.Allocator.Error!?[]u8 {
         return self.trie.reverseLookup(gpa, id);
+    }
+
+    // Returns an iterator that returns the results of a common prefix search on `key`.
+    pub fn commonPrefixSearch(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, case_insensitive: bool) CommonPrefixIterator {
+        const eql = if (case_insensitive) &std.ascii.eqlIgnoreCase else &exactEql;
+        return self.commonPrefixSearchFn(gpa, key, eql);
+    }
+
+    pub fn commonPrefixSearchFn(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, eql: *const fn (a: []const u8, b: []const u8) bool) CommonPrefixIterator {
+        const state: LookupState = .{
+            .query = .{ .str = key },
+            .key_buf = null,
+        };
+        return .{ .trie = &self.trie, .state = state, .stack = .init(gpa), .eql = eql };
     }
 
     pub const CommonPrefixIterator = struct {
         state: LookupState,
         trie: *const LoudsTrie,
+        stack: std.array_list.Managed(LoudsTrie.ChildIterator),
+        eql: *const fn (a: []const u8, b: []const u8) bool,
 
-        pub fn next(self: *CommonPrefixIterator) ?Key {
-            return self.trie.commonPrefixSearch(&self.state);
+        pub fn next(self: *CommonPrefixIterator) !?Key {
+            if (self.state.status == .init) {
+                self.state.status = .inProgress;
+                if (self.state.query.str.len > 0) {
+                    if (LoudsTrie.ChildIterator.init(self.trie, 0, 0, 0)) |iter| {
+                        try self.stack.append(iter);
+                    }
+                }
+                if (self.trie.terminal_flags.get(0) == 1) return .{ .str = "", .id = 0 };
+            }
+            while (self.stack.items.len > 0) {
+                var iter = self.stack.lastPtr().?;
+                if (iter.next(self.state.query.str, self.eql)) |child| {
+                    if (child.query_pos < self.state.query.str.len) {
+                        if (LoudsTrie.ChildIterator.init(self.trie, child.node_id, child.query_pos, 0)) |next_iter| {
+                            try self.stack.append(next_iter);
+                        }
+                    }
+                    if (self.trie.terminal_flags.get(child.node_id) == 1) {
+                        return .{
+                            .str = self.state.query.str[0..child.query_pos],
+                            .id = self.trie.terminal_flags.rank1(child.node_id),
+                        };
+                    }
+                } else {
+                    _ = self.stack.pop();
+                }
+            }
+            return null;
+        }
+
+        pub fn deinit(self: CommonPrefixIterator) void {
+            self.stack.deinit();
         }
     };
-    // Returns an iterator that returns the results of a common prefix search on `key`.
-    pub fn commonPrefixSearch(self: *const MarisaTrie, key: []const u8) CommonPrefixIterator {
-        const state: LookupState = .{
-            .query = .{ .str = key },
-            .key_buf = null,
-        };
-        return .{ .trie = &self.trie, .state = state };
+
+    pub fn predictiveSearch(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, case_insensitive: bool) PredictiveSearchIterator {
+        const eql = if (case_insensitive) &std.ascii.eqlIgnoreCase else &exactEql;
+        return self.predictiveSearchFn(gpa, key, eql);
     }
 
-    pub const PredictiveSearchIterator = struct {
-        agent: PredictiveSearchAgent,
-        trie: *const LoudsTrie,
-
-        pub fn next(self: *PredictiveSearchIterator) !?Key {
-            return self.trie.predictiveSearch(&self.agent);
-        }
-
-        pub fn deinit(self: *PredictiveSearchIterator) void {
-            self.agent.history.deinit();
-            self.agent.lookup.key_buf.?.deinit();
-        }
-    };  
-    pub fn predictiveSearch(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8) PredictiveSearchIterator {
+    pub fn predictiveSearchFn(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, eql: *const fn (a: []const u8, b: []const u8) bool) PredictiveSearchIterator {
         const agent: PredictiveSearchAgent = .{
             .history = .init(gpa),
             .lookup = .{
@@ -126,8 +167,107 @@ pub const MarisaTrie = struct {
                 .key_buf = .init(gpa),
             },
         };
-        return .{ .trie = &self.trie, .agent = agent };
+        return .{ .trie = &self.trie, .agent = agent, .prefix_stack = .init(gpa), .eql = eql };
     }
+
+    pub const PredictiveSearchIterator = struct {
+        agent: PredictiveSearchAgent,
+        trie: *const LoudsTrie,
+        prefix_stack: std.array_list.Managed(LoudsTrie.ChildIterator),
+        eql: *const fn (a: []const u8, b: []const u8) bool,
+
+        pub fn next(self: *PredictiveSearchIterator) !?Key {
+            var state = &self.agent.lookup;
+            if (self.agent.status == .init) {
+                self.agent.status = .in_progress;
+                if (state.query.str.len == 0) {
+                    try self.agent.history.append(.{ .node_id = 0, .key_pos = 0 });
+                    self.agent.history_pos = 1;
+                    if (self.trie.terminal_flags.get(0) == 1) return .{ .str = "", .id = 0 };
+                } else {
+                    if (LoudsTrie.ChildIterator.init(self.trie, 0, 0, 0)) |iter| {
+                        try self.prefix_stack.append(iter);
+                    }
+                }
+            }
+            // Need next matching subtree
+            if (self.agent.history.items.len == 0) {
+                while (self.prefix_stack.items.len > 0) {
+                    var iter = self.prefix_stack.lastPtr().?;
+                    if (try iter.nextPredictive(&self.agent, self.eql)) |child| {
+                        if (child.query_pos < state.query.str.len) {
+                            if (LoudsTrie.ChildIterator.init(self.trie, child.node_id, child.query_pos, state.key_buf.?.items.len)) |next_iter| {
+                                try self.prefix_stack.append(next_iter);
+                            }
+                        }
+                        if (child.query_pos == state.query.str.len) {
+                            try self.agent.history.append(.{ .node_id = child.node_id, .key_pos = state.key_buf.?.items.len });
+                            self.agent.history_pos = 1;
+                            if (self.trie.terminal_flags.get(child.node_id) == 1) {
+                                return .{ .str = state.key_buf.?.items, .id = self.trie.terminal_flags.rank1(child.node_id) };
+                            } else {
+                                break;
+                            }
+                        }
+                    } else {
+                        _ = self.prefix_stack.pop();
+                        continue;
+                    }
+                }
+            }
+
+            // Could not find any further matching subtrees
+            if (self.agent.history.items.len == 0) return null;
+
+            while (true) {
+                if (self.agent.history_pos == self.agent.history.items.len) {
+                    const current: *History = self.agent.history.lastPtr().?;
+                    var hist: History = .{};
+                    hist.louds_pos = self.trie.louds.select0(current.node_id) + 1;
+                    hist.node_id = hist.louds_pos - current.node_id - 1;
+                    try self.agent.history.append(hist);
+                }
+
+                var hist: *History = &self.agent.history.items[self.agent.history_pos];
+                const link_flag = self.trie.louds.get(hist.louds_pos);
+                hist.louds_pos = hist.louds_pos + 1;
+                if (link_flag == 1) {
+                    self.agent.history_pos += 1;
+                    if (self.trie.link_flags.get(hist.node_id) == 1) {
+                        hist.link_id = @intCast(self.trie.updatedLinkId(hist.link_id, hist.node_id));
+                        try self.trie.restore(state, @intCast(self.trie.getLinkWithLinkId(hist.node_id, hist.link_id)));
+                    } else {
+                        try state.key_buf.?.append(self.trie.bases.items[hist.node_id]);
+                    }
+                    hist.key_pos = @intCast(state.key_buf.?.items.len);
+
+                    if (self.trie.terminal_flags.get(hist.node_id) == 1) {
+                        if (hist.key_id == InvalidKeyId) {
+                            hist.key_id = @intCast(self.trie.terminal_flags.rank1(hist.node_id));
+                        } else {
+                            hist.key_id = hist.key_id + 1;
+                        }
+                        return .{ .str = state.key_buf.?.items, .id = hist.key_id };
+                    }
+                } else if (self.agent.history_pos != 1) {
+                    var current: *History = &self.agent.history.items[self.agent.history_pos - 1];
+                    current.node_id += 1;
+                    const prev: *History = &self.agent.history.items[self.agent.history_pos - 2];
+                    try state.key_buf.?.resize(prev.key_pos);
+                    self.agent.history_pos -= 1;
+                } else {
+                    self.agent.history.clearRetainingCapacity();
+                    return self.next();
+                }
+            }
+        }
+
+        pub fn deinit(self: *PredictiveSearchIterator) void {
+            self.agent.history.deinit();
+            self.agent.lookup.key_buf.?.deinit();
+            self.prefix_stack.deinit();
+        }
+    };
 
     // Outputs a trie size analysis to std.log
     pub fn sizeReport(self: *MarisaTrie) void {
@@ -240,14 +380,6 @@ const LoudsTrie = struct {
         .next_trie = null,
     };
 
-    fn build(allocator: std.mem.Allocator, keyset: []Key, config: Config) !LoudsTrie {
-        var trie: LoudsTrie = .empty;
-        trie.config = config;
-        try trie.build_(allocator, keyset);
-
-        return trie;
-    }
-
     fn map(allocator: std.mem.Allocator, mapper: *Mapper) !LoudsTrie {
         var trie: LoudsTrie = .empty;
         trie.fixed = true;
@@ -307,7 +439,9 @@ const LoudsTrie = struct {
 
     // === TRIE BUILDING
 
-    fn build_(self: *LoudsTrie, allocator: std.mem.Allocator, keyset: []Key) !void {
+    fn build(allocator: std.mem.Allocator, keyset: []Key, config: Config) !LoudsTrie {
+        var trie: LoudsTrie = .empty;
+        trie.config = config;
         var keys: std.ArrayList(internal.Key) = .empty;
         defer keys.deinit(allocator);
         try keys.resize(allocator, keyset.len);
@@ -320,7 +454,7 @@ const LoudsTrie = struct {
         var terminals: std.ArrayList(u32) = .empty;
         defer terminals.deinit(allocator);
 
-        try self.build_trie(internal.Key, allocator, &keys, &terminals, 1);
+        try trie.build_trie(internal.Key, allocator, &keys, &terminals, 1);
 
         // Terminal, id
         const TerminalIdPair = struct {
@@ -349,24 +483,26 @@ const LoudsTrie = struct {
         var node_id: usize = 0;
         for (0..pairs_size) |i| {
             while (node_id < pairs.items[i].@"0") {
-                try self.terminal_flags.append(allocator, 0);
+                try trie.terminal_flags.append(allocator, 0);
                 node_id += 1;
             }
             if (node_id == pairs.items[i].@"0") {
-                try self.terminal_flags.append(allocator, 1);
+                try trie.terminal_flags.append(allocator, 1);
                 node_id += 1;
             }
         }
-        while (node_id < self.bases.items.len) {
-            try self.terminal_flags.append(allocator, 0);
+        while (node_id < trie.bases.items.len) {
+            try trie.terminal_flags.append(allocator, 0);
             node_id += 1;
         }
-        try self.terminal_flags.append(allocator, 0);
-        try self.terminal_flags.build(allocator, false, true);
+        try trie.terminal_flags.append(allocator, 0);
+        try trie.terminal_flags.build(allocator, false, true);
 
         for (0..keyset.len) |i| {
-            keyset[pairs.items[i].@"1"].id = self.terminal_flags.rank1(pairs.items[i].@"0");
+            keyset[pairs.items[i].@"1"].id = trie.terminal_flags.rank1(pairs.items[i].@"0");
         }
+
+        return trie;
     }
 
     fn build_trie(self: *LoudsTrie, comptime KeyT: type, allocator: std.mem.Allocator, keys: *std.ArrayList(KeyT), terminals: *std.ArrayList(u32), trie_id: usize) std.mem.Allocator.Error!void {
@@ -553,19 +689,21 @@ const LoudsTrie = struct {
 
     // === SEARCH OPERATIONS
 
-    fn lookup(self: *const LoudsTrie, key: []const u8) ?usize {
-        var state: LookupState = .{ .query = .{ .str = key }, .key_buf = null };
-
-        while (state.query_pos < state.query.str.len) {
-            if (!self.findChild(&state)) {
-                return null;
-            }
+    fn lookup(
+        self: *const LoudsTrie,
+        key: []const u8,
+        node_id: usize,
+        query_pos: usize,
+        comptime eql: fn (a: []const u8, b: []const u8) bool,
+    ) ?usize {
+        if (query_pos == key.len) {
+            return if (self.terminal_flags.get(node_id) == 1) self.terminal_flags.rank1(node_id) else null;
         }
-        if (self.terminal_flags.get(state.node_id) == 0) {
-            return null;
+        var iter = ChildIterator.init(self, node_id, query_pos, 0) orelse return null;
+        while (iter.next(key, eql)) |child| {
+            if (self.lookup(key, child.node_id, child.query_pos, eql)) |id| return id;
         }
-
-        return self.terminal_flags.rank1(state.node_id);
+        return null;
     }
 
     fn reverseLookup(self: *const LoudsTrie, gpa: std.mem.Allocator, id: usize) !?[]u8 {
@@ -595,191 +733,58 @@ const LoudsTrie = struct {
         }
     }
 
-    fn commonPrefixSearch(self: *const LoudsTrie, state: *LookupState) ?Key {
-        if (state.status == .init) {
-            state.status = .inProgress;
-            if (self.terminal_flags.get(state.node_id) == 1) {
-                return .{
-                    .str = state.query.str[0..state.query_pos],
-                    .id = self.terminal_flags.rank1(state.node_id),
-                };
-            }
-        }
+    fn prefixMatch(self: *const LoudsTrie, agent: *PredictiveSearchAgent, link: usize, eql: *const fn (a: []const u8, b: []const u8) bool) std.mem.Allocator.Error!bool {
+        if (self.next_trie) |next_trie| {
+            var node_id = link;
+            std.debug.assert(agent.lookup.query_pos < agent.lookup.query.str.len);
+            std.debug.assert(node_id != 0);
 
-        while (state.query_pos < state.query.str.len) {
-            if (!self.findChild(state)) {
-                return null;
-            }
-            if (self.terminal_flags.get(state.node_id) == 1) {
-                return .{
-                    .str = state.query.str[0..state.query_pos],
-                    .id = self.terminal_flags.rank1(state.node_id),
-                };
-            }
-        }
-        return null;
-    }
-
-    fn predictiveSearch(self: *const LoudsTrie, agent: *PredictiveSearchAgent) !?Key {
-        var state: *LookupState = &agent.lookup;
-        if (agent.status == .init) {
-            agent.status = .in_progress;
-            while (state.query_pos < state.query.str.len) {
-                if (try self.predictiveFindChild(agent) == false) {
-                    return null;
-                }
-            }
-            const history: History = .{
-                .node_id = state.node_id,
-                .key_pos = @intCast(state.key_buf.?.items.len),
-            };
-            try agent.history.append(history);
-            agent.history_pos = 1;
-
-            if (self.terminal_flags.get(state.node_id) == 1) {
-                return .{
-                    .str = state.key_buf.?.items,
-                    .id = self.terminal_flags.rank1(state.node_id),
-                };
-            }
-        }
-
-        while (true) {
-            if (agent.history_pos == agent.history.items.len) {
-                const current: *History = agent.history.lastPtr().?;
-                var next: History = .{};
-                next.louds_pos = self.louds.select0(current.node_id) + 1;
-                next.node_id = next.louds_pos - current.node_id - 1;
-                try agent.history.append(next);
-            }
-
-            var next: *History = &agent.history.items[agent.history_pos];
-            const link_flag = self.louds.get(next.louds_pos);
-            next.louds_pos = next.louds_pos + 1;
-            if (link_flag == 1) {
-                agent.history_pos += 1;
-                if (self.link_flags.get(next.node_id) == 1) {
-                    next.link_id = @intCast(self.updateLinkId(next.link_id, next.node_id));
-                    try self.restore(state, @intCast(self.getLinkWithLinkId(next.node_id, next.link_id)));
-                } else {
-                    try state.key_buf.?.append(self.bases.items[next.node_id]);
-                }
-                next.key_pos = @intCast(state.key_buf.?.items.len);
-
-                if (self.terminal_flags.get(next.node_id) == 1) {
-                    if (next.key_id == InvalidKeyId) {
-                        next.key_id = @intCast(self.terminal_flags.rank1(next.node_id));
-                    } else {
-                        next.key_id = next.key_id + 1;
+            var state = &agent.lookup;
+            while (true) {
+                if (next_trie.link_flags.get(node_id) == 1) {
+                    if (try next_trie.prefixMatch(agent, next_trie.getLink(node_id), eql) == false) {
+                        return false;
                     }
-                    return .{ .str = state.key_buf.?.items, .id = next.key_id };
+                } else if (eql(next_trie.bases.items[node_id .. node_id + 1], state.query.str[state.query_pos .. state.query_pos + 1])) {
+                    try state.key_buf.?.append(next_trie.bases.items[node_id]);
+                    state.query_pos += 1;
+                } else {
+                    return false;
                 }
-            } else if (agent.history_pos != 1) {
-                var current: *History = &agent.history.items[agent.history_pos - 1];
-                current.node_id += 1;
-                const prev: *History = &agent.history.items[agent.history_pos - 2];
-                try state.key_buf.?.resize(prev.key_pos);
-                agent.history_pos -= 1;
-            } else {
-                return null;
-            }
-        }
-    }
 
-    fn predictiveFindChild(self: *const LoudsTrie, agent: *PredictiveSearchAgent) !bool {
-        std.debug.assert(agent.lookup.query_pos < agent.lookup.query.str.len);
-
-        var state: *LookupState = &agent.lookup;
-        var louds_pos = self.louds.select0(state.node_id) + 1;
-        if (self.louds.get(louds_pos) == 0) {
-            return false;
-        }
-
-        state.node_id = louds_pos - state.node_id - 1;
-        var link_id: usize = InvalidLinkId;
-
-        while (true) {
-            if (self.link_flags.get(state.node_id) == 1) {
-                link_id = self.updateLinkId(link_id, state.node_id);
-                const prev_query_pos = state.query_pos;
-                if (try self.prefixMatch(agent, self.getLinkWithLinkId(state.node_id, link_id))) {
+                if (node_id <= next_trie.num_l1_nodes) {
                     return true;
                 }
-                if (state.query_pos != prev_query_pos) {
-                    return false;
+                node_id = next_trie.louds.select1(node_id) - node_id - 1;
+
+                if (state.query_pos >= state.query.str.len) {
+                    try next_trie.restore(state, node_id);
+                    return true;
                 }
-            } else if (self.bases.items[state.node_id] == state.query.str[state.query_pos]) {
-                try state.key_buf.?.append(self.bases.items[state.node_id]);
-                state.query_pos += 1;
-                return true;
-            }
-            state.node_id += 1;
-            louds_pos += 1;
-            if (self.louds.get(louds_pos) == 0) break;
-        }
-        return false;
-    }
-
-    fn prefixMatch(self: *const LoudsTrie, agent: *PredictiveSearchAgent, link: usize) std.mem.Allocator.Error!bool {
-        if (self.next_trie) |trie| {
-            return trie.prefixMatch_(agent, link);
-        }
-        return self.tail.?.prefixMatch(agent, link);
-    }
-
-    fn prefixMatch_(self: *const LoudsTrie, agent: *PredictiveSearchAgent, node_id_: usize) std.mem.Allocator.Error!bool {
-        var node_id = node_id_;
-        std.debug.assert(agent.lookup.query_pos < agent.lookup.query.str.len);
-        std.debug.assert(node_id != 0);
-
-        var state = &agent.lookup;
-        while (true) {
-            if (self.link_flags.get(node_id) == 1) {
-                if (try self.prefixMatch(agent, self.getLink(node_id)) == false) {
-                    return false;
-                }
-            } else if (self.bases.items[node_id] == state.query.str[state.query_pos]) {
-                try state.key_buf.?.append(self.bases.items[node_id]);
-                state.query_pos += 1;
-            } else {
-                return false;
-            }
-
-            if (node_id <= self.num_l1_nodes) {
-                return true;
-            }
-            node_id = self.louds.select1(node_id) - node_id - 1;
-
-            if (state.query_pos >= state.query.str.len) {
-                try self.restore_(state, node_id);
-                return true;
             }
         }
+        return self.tail.?.prefixMatch(agent, link, eql);
     }
 
     fn restore(self: *const LoudsTrie, state: *LookupState, link: usize) error{OutOfMemory}!void {
-        if (self.next_trie) |next| {
-            try next.restore_(state, link);
+        if (self.next_trie) |next_trie| {
+            var node_id = link;
+            std.debug.assert(node_id != 0);
+
+            while (true) {
+                if (next_trie.link_flags.get(node_id) == 1) {
+                    try next_trie.restore(state, next_trie.getLink(node_id));
+                } else {
+                    try state.key_buf.?.append(next_trie.bases.items[node_id]);
+                }
+
+                if (node_id <= next_trie.num_l1_nodes) {
+                    return;
+                }
+                node_id = next_trie.louds.select1(node_id) - node_id - 1;
+            }
         } else {
             try self.tail.?.restore(state, link);
-        }
-    }
-
-    fn restore_(self: *const LoudsTrie, state: *LookupState, node_id_: usize) !void {
-        var node_id = node_id_;
-        std.debug.assert(node_id != 0);
-
-        while (true) {
-            if (self.link_flags.get(node_id) == 1) {
-                try self.restore(state, self.getLink(node_id));
-            } else {
-                try state.key_buf.?.append(self.bases.items[node_id]);
-            }
-
-            if (node_id <= self.num_l1_nodes) {
-                return;
-            }
-            node_id = self.louds.select1(node_id) - node_id - 1;
         }
     }
 
@@ -791,82 +796,113 @@ const LoudsTrie = struct {
         return self.bases.items[node_id] | (self.extras.get(link_id) * 256);
     }
 
-    fn findChild(self: *const LoudsTrie, state: *LookupState) bool {
-        std.debug.assert(state.query_pos < state.query.str.len);
+    const ChildIterator = struct {
+        trie: *const LoudsTrie,
+        node_id: usize,
+        louds_pos: usize,
+        link_id: usize = InvalidLinkId,
+        query_pos: usize,
+        key_pos: usize = 0,
 
-        // TODO: cache?
-
-        var louds_pos = self.louds.select0(state.node_id) + 1;
-        if (self.louds.get(louds_pos) == 0) {
-            return false;
+        fn init(trie: *const LoudsTrie, parent_id: usize, query_pos: usize, key_pos: usize) ?ChildIterator {
+            const louds_pos = trie.louds.select0(parent_id) + 1;
+            if (trie.louds.get(louds_pos) == 0) return null;
+            return .{
+                .trie = trie,
+                .node_id = louds_pos - parent_id - 1,
+                .louds_pos = louds_pos,
+                .query_pos = query_pos,
+                .key_pos = key_pos,
+            };
         }
-        state.node_id = @intCast(louds_pos - state.node_id - 1);
-        var link_id: usize = InvalidLinkId;
-        while (true) {
-            if (self.link_flags.get(state.node_id) == 1) {
-                link_id = self.updateLinkId(link_id, state.node_id);
-                const prev_query_pos = state.query_pos;
-                if (self.match(state, self.getLinkWithLinkId(state.node_id, link_id))) {
-                    return true;
+
+        fn next(self: *ChildIterator, key: []const u8, eql: *const fn (a: []const u8, b: []const u8) bool) ?struct { node_id: usize, query_pos: usize } {
+            std.debug.assert(self.query_pos < key.len);
+
+            while (self.trie.louds.get(self.louds_pos) == 1) {
+                const child_id = self.node_id;
+                self.node_id += 1;
+                self.louds_pos += 1;
+
+                if (self.trie.link_flags.get(child_id) == 1) {
+                    self.link_id = self.trie.updatedLinkId(self.link_id, child_id);
+                    var next_state: LookupState = .{
+                        .query = .{ .str = key },
+                        .query_pos = self.query_pos,
+                        .key_buf = null,
+                    };
+                    if (self.trie.match(&next_state, self.trie.getLinkWithLinkId(child_id, self.link_id), eql)) {
+                        return .{ .node_id = child_id, .query_pos = next_state.query_pos };
+                    }
+                } else if (eql(self.trie.bases.items[child_id .. child_id + 1], key[self.query_pos .. self.query_pos + 1])) {
+                    return .{ .node_id = child_id, .query_pos = self.query_pos + 1 };
                 }
-                if (state.query_pos != prev_query_pos) {
-                    return false;
-                }
-            } else if (self.bases.items[state.node_id] ==
-                @as(u8, @intCast(state.query.str[state.query_pos])))
-            {
-                state.query_pos += 1;
-                return true;
             }
-
-            state.node_id += 1;
-            louds_pos += 1;
-
-            if (self.louds.get(louds_pos) == 0) break;
+            return null;
         }
-        return false;
-    }
 
-    fn match(self: *const LoudsTrie, state: *LookupState, link: usize) bool {
-        if (self.next_trie) |trie| {
-            return trie.match_(state, link);
+        fn nextPredictive(self: *ChildIterator, agent: *PredictiveSearchAgent, eql: *const fn (a: []const u8, b: []const u8) bool) !?struct { node_id: usize, query_pos: usize } {
+            var state = &agent.lookup;
+            std.debug.assert(self.query_pos < state.query.str.len);
+
+            while (self.trie.louds.get(self.louds_pos) == 1) {
+                const child_id = self.node_id;
+                self.node_id += 1;
+                self.louds_pos += 1;
+
+                state.query_pos = self.query_pos;
+                state.key_buf.?.shrinkRetainingCapacity(self.key_pos);
+
+                if (self.trie.link_flags.get(child_id) == 1) {
+                    self.link_id = self.trie.updatedLinkId(self.link_id, child_id);
+                    if (try self.trie.prefixMatch(agent, self.trie.getLinkWithLinkId(child_id, self.link_id), eql)) {
+                        return .{ .node_id = child_id, .query_pos = state.query_pos };
+                    }
+                } else if (eql(self.trie.bases.items[child_id .. child_id + 1], state.query.str[self.query_pos .. self.query_pos + 1])) {
+                    try state.key_buf.?.append(self.trie.bases.items[child_id]);
+                    return .{ .node_id = child_id, .query_pos = self.query_pos + 1 };
+                }
+            }
+            return null;
         }
-        return self.tail.?.match(state, link);
-    }
+    };
 
-    fn match_(self: *const LoudsTrie, state: *LookupState, node_id_: usize) bool {
-        var node_id = node_id_;
-        std.debug.assert(state.query_pos < state.query.str.len);
-        std.debug.assert(node_id != 0);
+    fn match(self: *const LoudsTrie, state: *LookupState, link: usize, eql: *const fn (a: []const u8, b: []const u8) bool) bool {
+        if (self.next_trie) |next_trie| {
+            var node_id = link;
+            std.debug.assert(state.query_pos < state.query.str.len);
+            std.debug.assert(node_id != 0);
 
-        while (true) {
-            // TODO: cache?
+            while (true) {
+                // TODO: cache?
 
-            if (self.link_flags.get(node_id) == 1) {
-                if (self.next_trie != null) {
-                    if (!self.match(state, self.getLink(node_id))) {
+                if (next_trie.link_flags.get(node_id) == 1) {
+                    if (next_trie.next_trie != null) {
+                        if (!next_trie.match(state, next_trie.getLink(node_id), eql)) {
+                            return false;
+                        }
+                    } else if (!next_trie.tail.?.match(state, next_trie.getLink(node_id), eql)) {
                         return false;
                     }
-                } else if (!self.tail.?.match(state, self.getLink(node_id))) {
+                } else if (eql(next_trie.bases.items[node_id .. node_id + 1], state.query.str[state.query_pos .. state.query_pos + 1])) {
+                    state.query_pos += 1;
+                } else {
                     return false;
                 }
-            } else if (self.bases.items[node_id] == state.query.str[state.query_pos]) {
-                state.query_pos += 1;
-            } else {
-                return false;
-            }
 
-            if (node_id <= self.num_l1_nodes) {
-                return true;
+                if (node_id <= next_trie.num_l1_nodes) {
+                    return true;
+                }
+                if (state.query_pos >= state.query.str.len) {
+                    return false;
+                }
+                node_id = next_trie.louds.select1(node_id) - node_id - 1;
             }
-            if (state.query_pos >= state.query.str.len) {
-                return false;
-            }
-            node_id = self.louds.select1(node_id) - node_id - 1;
         }
+        return self.tail.?.match(state, link, eql);
     }
 
-    fn updateLinkId(self: *const LoudsTrie, link_id: usize, node_id: usize) usize {
+    fn updatedLinkId(self: *const LoudsTrie, link_id: usize, node_id: usize) usize {
         return if (link_id == InvalidLinkId) self.link_flags.rank1(node_id) else link_id + 1;
     }
 
@@ -969,7 +1005,7 @@ fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(
 
 fn testLookup(gpa: std.mem.Allocator, trie: *const MarisaTrie, keys: []const Key) !void {
     for (keys) |key| {
-        const id = trie.lookup(key.str);
+        const id = trie.lookup(key.str, false);
         try std.testing.expectEqual(key.id, id);
 
         const result_key = try trie.reverseLookup(gpa, key.id) orelse unreachable;
@@ -979,14 +1015,15 @@ fn testLookup(gpa: std.mem.Allocator, trie: *const MarisaTrie, keys: []const Key
     }
 }
 
-fn testCommonPrefixSearch(trie: *const MarisaTrie, keys: []const Key) !void {
+fn testCommonPrefixSearch(gpa: std.mem.Allocator, trie: *const MarisaTrie, keys: []const Key) !void {
     for (0..keys.len) |i| {
-        var iter = trie.commonPrefixSearch(keys[i].str);
+        var iter = trie.commonPrefixSearch(gpa, keys[i].str, false);
+        defer iter.deinit();
 
-        const first_key = iter.next() orelse unreachable;
+        const first_key = try iter.next() orelse unreachable;
         try std.testing.expect(first_key.id <= keys[i].id);
         var last_key: Key = .{ .str = "" };
-        while (iter.next()) |key| {
+        while (try iter.next()) |key| {
             try std.testing.expect(key.id <= keys[i].id);
             last_key = key;
         }
@@ -996,7 +1033,7 @@ fn testCommonPrefixSearch(trie: *const MarisaTrie, keys: []const Key) !void {
 
 fn testPredictiveSearch(gpa: std.mem.Allocator, trie: *const MarisaTrie, keys: []const Key) !void {
     for (0..keys.len) |i| {
-        var iter = trie.predictiveSearch(gpa, keys[i].str);
+        var iter = trie.predictiveSearch(gpa, keys[i].str, false);
         defer iter.deinit();
         const first_key = try iter.next() orelse unreachable;
         try std.testing.expectEqual(keys[i].id, first_key.id);
@@ -1008,7 +1045,7 @@ fn testPredictiveSearch(gpa: std.mem.Allocator, trie: *const MarisaTrie, keys: [
 
 fn testTrie(gpa: std.mem.Allocator, trie: *MarisaTrie, keys: []const Key) !void {
     try testLookup(gpa, trie, keys);
-    try testCommonPrefixSearch(trie, keys);
+    try testCommonPrefixSearch(gpa, trie, keys);
     try testPredictiveSearch(gpa, trie, keys);
 }
 
@@ -1029,13 +1066,13 @@ test "Small trie" {
 
     {
         // Lookup & reverseLookup
-        const id = trie.lookup("Apple") orelse unreachable;
+        const id = trie.lookup("Apple", false) orelse unreachable;
         const key_str = try trie.reverseLookup(gpa, id) orelse unreachable;
         defer gpa.free(key_str);
 
         try std.testing.expectEqualStrings("Apple", key_str);
 
-        try std.testing.expectEqual(null, trie.lookup("Apply"));
+        try std.testing.expectEqual(null, trie.lookup("Apply", false));
     }
 }
 

@@ -271,7 +271,7 @@ fn lookup(io: std.Io, gpa: std.mem.Allocator, args: LookupArgs) !void {
     var trie = try loadFile(io, gpa, args.input_file);
     defer trie.deinit(gpa);
 
-    if (trie.lookup(args.search_word)) |id| {
+    if (trie.lookup(args.search_word, false)) |id| {
         std.debug.print("Found! ID:{}\n", .{id});
     } else {
         std.debug.print("Not found\n", .{});
@@ -334,10 +334,11 @@ fn commonPrefixSearch(io: std.Io, gpa: std.mem.Allocator, args: CommonPrefixSear
     std.debug.print("Ready to accept input\n", .{});
 
     while (try reader.takeDelimiter('\n')) |line| {
-        var iter = trie.commonPrefixSearch(line);
+        var iter = trie.commonPrefixSearch(gpa, line, false);
+        defer iter.deinit();
 
         for (0..args.num_results) |i| {
-            const key = iter.next() orelse {
+            const key = try iter.next() orelse {
                 if (i == 0) {
                     std.debug.print("Not found\n", .{});
                 }
@@ -360,7 +361,7 @@ fn predictiveSearch(io: std.Io, gpa: std.mem.Allocator, args: PredictiveSearch) 
     std.debug.print("Ready to accept input\n", .{});
 
     while (try reader.takeDelimiter('\n')) |line| {
-        var iter = trie.predictiveSearch(gpa, line);
+        var iter = trie.predictiveSearch(gpa, line, true);
         defer iter.deinit();
 
         for (0..args.num_results) |i| {
