@@ -82,11 +82,11 @@ pub const MarisaTrie = struct {
         return std.mem.eql(u8, a, b);
     }
     /// Returns the ID of the given key, or null if not found.
-    pub fn lookup(self: *const MarisaTrie, key: []const u8, case_sensitive: bool) ?usize {
-        if (case_sensitive) {
-            return self.lookupFn(key, exactEql);
-        } else {
+    pub fn lookup(self: *const MarisaTrie, key: []const u8, case_insensitive: bool) ?usize {
+        if (case_insensitive) {
             return self.lookupFn(key, std.ascii.eqlIgnoreCase);
+        } else {
+            return self.lookupFn(key, exactEql);
         }
     }
 
@@ -758,7 +758,7 @@ const LoudsTrie = struct {
                 node_id = next_trie.louds.select1(node_id) - node_id - 1;
 
                 if (state.query_pos >= state.query.str.len) {
-                    try next_trie.restore(state, node_id);
+                    try self.restore(state, node_id);
                     return true;
                 }
             }
@@ -981,7 +981,7 @@ test "Tiny trie" {
     try std.testing.expectEqual(0, keys[4].id);
 }
 
-fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(Key) {
+fn makeTestKeyset(allocator: std.mem.Allocator, alpha: []const u8, num_keys: usize) !std.ArrayList(Key) {
     var r = std.Random.DefaultPrng.init(std.testing.random_seed);
     const random = r.random();
 
@@ -994,9 +994,8 @@ fn makeTestKeyset(allocator: std.mem.Allocator, num_keys: usize) !std.ArrayList(
         var key = try allocator.alloc(u8, length);
 
         for (0..length) |j| {
-            key[j] = '0' + random.uintAtMost(u8, 9);
+            key[j] = alpha[random.uintLessThan(usize, alpha.len)];
         }
-        // key[length] = 0;
         try keyset.append(allocator, .{ .str = key });
     }
 
@@ -1078,7 +1077,7 @@ test "Small trie" {
 
 test "Trie with different depths" {
     const gpa = std.testing.allocator;
-    var keyset = try makeTestKeyset(gpa, 1000);
+    var keyset = try makeTestKeyset(gpa, "0123456789", 1000);
     defer keyset.deinit(gpa);
     defer for (keyset.items) |k| gpa.free(k.str);
 
@@ -1100,9 +1099,157 @@ test "Trie with different depths" {
     }
 }
 
+test "Trie case insensitivity" {
+    var keys = [_]Key{
+        .{ .str = "He" },
+        .{ .str = "he" },
+        .{ .str = "Hello" },
+        .{ .str = "help" },
+        .{ .str = "Apple" },
+        .{ .str = "apricot" },
+    };
+    for (0..5) |num_tries| {
+        const gpa = std.testing.allocator;
+
+        const config: Config = .{ .num_tries = @intCast(num_tries) };
+        var trie: MarisaTrie = try .build(gpa, &keys, config);
+        defer trie.deinit(gpa);
+
+        // Lookup
+        try std.testing.expectEqual(keys[2].id, trie.lookup("Hello", true));
+        try std.testing.expectEqual(null, trie.lookup("hello", false));
+
+        try std.testing.expectEqual(keys[5].id, trie.lookup("APRICOT", true));
+        try std.testing.expectEqual(null, trie.lookup("apply", true));
+
+        // Common prefix search
+        {
+            var iter = trie.commonPrefixSearch(gpa, "hello world", true);
+            defer iter.deinit();
+
+            var expected: std.AutoHashMap(usize, void) = .init(gpa);
+            defer expected.deinit();
+            try expected.put(keys[0].id, {}); // "He"
+            try expected.put(keys[1].id, {}); // "he"
+            try expected.put(keys[2].id, {}); // "Hello"
+
+            while (try iter.next()) |key| {
+                try std.testing.expect(expected.remove(key.id));
+            }
+            try std.testing.expectEqual(0, expected.count());
+        }
+        // Predictive search
+        {
+            {
+                var iter = trie.predictiveSearch(gpa, "he", true);
+                defer iter.deinit();
+
+                var expected: std.AutoHashMap(usize, void) = .init(gpa);
+                defer expected.deinit();
+                try expected.put(keys[0].id, {}); // "He"
+                try expected.put(keys[1].id, {}); // "he"
+                try expected.put(keys[2].id, {}); // "Hello"
+                try expected.put(keys[3].id, {}); // "Help"
+
+                while (try iter.next()) |key| {
+                    try std.testing.expect(expected.remove(key.id));
+                }
+                try std.testing.expectEqual(0, expected.count());
+            }
+            {
+                var iter = trie.predictiveSearch(gpa, "ap", true);
+                defer iter.deinit();
+
+                var expected: std.AutoHashMap(usize, void) = .init(gpa);
+                defer expected.deinit();
+                try expected.put(keys[4].id, {}); // "Apple"
+                try expected.put(keys[5].id, {}); // "apricot"
+
+                while (try iter.next()) |key| {
+                    try std.testing.expect(expected.remove(key.id));
+                }
+                try std.testing.expectEqual(0, expected.count());
+            }
+        }
+    }
+}
+
+test "Trie case insensitivity random keys" {
+    const gpa = std.testing.allocator;
+    var keyset = try makeTestKeyset(gpa, "abcABC", 200);
+    defer keyset.deinit(gpa);
+    defer for (keyset.items) |k| gpa.free(k.str);
+
+    var samples = try makeTestKeyset(gpa, "abcABC", 50);
+    defer samples.deinit(gpa);
+    defer for (samples.items) |k| gpa.free(k.str);
+
+    var trie: MarisaTrie = try .build(gpa, keyset.items, .{ .num_tries = 3 });
+    defer trie.deinit(gpa);
+
+    for (samples.items) |query| {
+        // Lookup
+        {
+            var expected: std.AutoHashMap(usize, void) = .init(gpa);
+            defer expected.deinit();
+
+            for (keyset.items) |key| {
+                if (std.ascii.eqlIgnoreCase(key.str, query.str)) {
+                    try expected.put(key.id, {});
+                }
+            }
+            if (trie.lookup(query.str, true)) |id| {
+                try std.testing.expect(expected.contains(id));
+                const rev = try trie.reverseLookup(gpa, id);
+                defer gpa.free(rev.?);
+                try std.testing.expect(std.ascii.eqlIgnoreCase(query.str, rev.?));
+            } else {
+                try std.testing.expectEqual(0, expected.count());
+            }
+        }
+        // Common prefix search
+        {
+            var expected: std.AutoHashMap(usize, void) = .init(gpa);
+            defer expected.deinit();
+
+            for (keyset.items) |key| {
+                if (query.str.len >= key.str.len and std.ascii.eqlIgnoreCase(query.str[0..key.str.len], key.str)) {
+                    try expected.put(key.id, {});
+                }
+            }
+            var iter = trie.commonPrefixSearch(gpa, query.str, true);
+            defer iter.deinit();
+            while (try iter.next()) |key| {
+                try std.testing.expect(expected.remove(key.id));
+            }
+            try std.testing.expectEqual(0, expected.count());
+        }
+        // Predictive search
+        {
+            var expected: std.AutoHashMap(usize, void) = .init(gpa);
+            defer expected.deinit();
+
+            for (keyset.items) |key| {
+                if (std.ascii.startsWithIgnoreCase(key.str, query.str)) {
+                    try expected.put(key.id, {});
+                }
+            }
+            var iter = trie.predictiveSearch(gpa, query.str, true);
+            defer iter.deinit();
+            while (try iter.next()) |key| {
+                try std.testing.expect(expected.remove(key.id));
+                const rev = try trie.reverseLookup(gpa, key.id);
+                defer gpa.free(rev.?);
+                try std.testing.expectEqualStrings(rev.?, key.str);
+            }
+            try std.testing.expectEqual(0, expected.count());
+        }
+    }
+}
+
 test "Trie save and load " {
     const gpa = std.testing.allocator;
-    var keyset = try makeTestKeyset(gpa, 1000);
+    var keyset = try makeTestKeyset(gpa, "0123456789", 1000);
     defer keyset.deinit(gpa);
     defer for (keyset.items) |k| gpa.free(k.str);
 
