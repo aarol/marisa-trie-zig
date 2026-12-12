@@ -72,7 +72,7 @@ pub const FlatVector = struct {
         std.debug.assert(fv.value_size <= 32);
 
         fv.mask = mapper.map(u32);
-        fv.size = mapper.map(u64);
+        fv.size = @intCast(mapper.map(u64));
         return fv;
     }
 

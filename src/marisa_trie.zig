@@ -40,17 +40,37 @@ pub const Config = packed struct(u32) {
 pub const MarisaTrie = struct {
     trie: LoudsTrie,
 
+    /// Build a MARISA trie from the given keys. During build, `keys` will be sorted by weight order
+    /// or label order (see `Config.node_order`), and each key will be modified to have an ID from 0 to `trie.numKeys() - 1`.
+    ///
+    /// If there are duplicate keys, they are given the same ID.
     pub fn build(gpa: std.mem.Allocator, keys: []Key, config: Config) !MarisaTrie {
         const trie = try LoudsTrie.build(gpa, keys, config);
         return .{ .trie = trie };
     }
 
+    /// Interpret the given byte slice as a MARISA trie.
+    ///
+    /// `bytes` must outlive the trie returned by this function.
+    ///
+    /// This method of loading is extremely fast, because it does basically zero deserialization
+    /// (the size of the trie does not have a meaningful impact on load time).
+    ///
+    /// Due to the recursive nature of MARISA tries, this function needs
+    /// an allocator to allocate the nested trie structure (but not the data).
+    ///
+    /// You can also use this with a memory map / mmap, see `std.Io.File.createMemoryMap()`.
     pub fn fromBytes(gpa: std.mem.Allocator, bytes: []u8) !MarisaTrie {
         var mapper: Mapper = .init(bytes);
         mapper.mapHeader();
         return .{ .trie = try LoudsTrie.map(gpa, &mapper) };
     }
 
+    /// Initialize a MARISA trie from a generic input stream. Allocates memory for every data structure.
+    ///
+    /// You can use this to load the trie from a file, see `std.Io.File.reader`.
+    ///
+    /// This is slower than `fromBytes()` because of the need to allocate everything before it can be used.
     pub fn fromReader(gpa: std.mem.Allocator, reader: *std.Io.Reader) !MarisaTrie {
         var marisa_reader: Reader = .init(reader);
         try marisa_reader.readHeader();
@@ -58,6 +78,7 @@ pub const MarisaTrie = struct {
         return .{ .trie = try LoudsTrie.read(gpa, &marisa_reader) };
     }
 
+    /// Writes the given trie to `writer`.
     pub fn save(self: *MarisaTrie, writer: *std.Io.Writer) !void {
         // header
         try writer.writeAll("We love Marisa.\x00");
@@ -66,14 +87,17 @@ pub const MarisaTrie = struct {
         try self.trie.write(&w);
     }
 
+    /// Number of nested tries.
     pub fn numTries(self: *MarisaTrie) usize {
         return self.trie.numTries();
     }
 
+    /// Number of keys.
     pub fn numKeys(self: *MarisaTrie) usize {
         return self.trie.size();
     }
 
+    /// Number of nodes in the trie.
     pub fn numNodes(self: *MarisaTrie) usize {
         return self.trie.numNodes();
     }
@@ -90,20 +114,33 @@ pub const MarisaTrie = struct {
         }
     }
 
+    /// Returns the ID of the given key, or null if not found.
+    ///
+    /// Uses the provided equality function. Note that slices given to `eql` can be invalid Unicode,
+    /// because the trie construction does not care about UTF-8 character boundaries.
     pub fn lookupFn(self: *const MarisaTrie, key: []const u8, comptime eql: fn (a: []const u8, b: []const u8) bool) ?usize {
         return self.trie.lookup(key, 0, 0, eql);
     }
 
+    /// Returns the key belonging to `id`. Returns a caller-owned slice, or null if key is not found.
     pub fn reverseLookup(self: *const MarisaTrie, gpa: std.mem.Allocator, id: usize) std.mem.Allocator.Error!?[]u8 {
         return self.trie.reverseLookup(gpa, id);
     }
 
-    // Returns an iterator that returns the results of a common prefix search on `key`.
+    /// Returns an iterator over returns the results of a common prefix search on `key`.
+    ///
+    /// For example with keys ["A", "AB", "XY", ""], searching for "ABBA" returns ["", "A", "AB"].
     pub fn commonPrefixSearch(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, case_insensitive: bool) CommonPrefixIterator {
         const eql = if (case_insensitive) &std.ascii.eqlIgnoreCase else &exactEql;
         return self.commonPrefixSearchFn(gpa, key, eql);
     }
 
+    /// Returns an iterator over the results of a common prefix search on `key`.
+    ///
+    /// For example with keys ["A", "AB", "XY", ""], searching for "ABBA" returns ["", "A", "AB"].
+    ///
+    /// Uses the provided equality function. Note that slices given to `eql` can be invalid Unicode,
+    /// because the trie construction does not care about UTF-8 character boundaries.
     pub fn commonPrefixSearchFn(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, eql: *const fn (a: []const u8, b: []const u8) bool) CommonPrefixIterator {
         const state: LookupState = .{
             .query = .{ .str = key },
@@ -154,11 +191,23 @@ pub const MarisaTrie = struct {
         }
     };
 
+    /// Returns an iterator over the results of a predictive search on `key`.
+    ///
+    /// For example with keys ["ABS", "ABBA", "XY", "AM"], searching for "AB" returns ["ABS", "ABBA"].
+    ///
+    /// Uses the provided equality function. Note that slices given to `eql` can be invalid Unicode,
+    /// because the trie construction does not care about UTF-8 character boundaries.
     pub fn predictiveSearch(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, case_insensitive: bool) PredictiveSearchIterator {
         const eql = if (case_insensitive) &std.ascii.eqlIgnoreCase else &exactEql;
         return self.predictiveSearchFn(gpa, key, eql);
     }
 
+    /// Returns an iterator over the results of a predictive search on `key`.
+    ///
+    /// For example with keys ["ABS", "ABBA", "XY", "AM"], searching for "AB" returns ["ABS", "ABBA"].
+    ///
+    /// Uses the provided equality function. Note that slices given to `eql` can be invalid Unicode,
+    /// because the trie construction does not care about UTF-8 character boundaries.
     pub fn predictiveSearchFn(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8, eql: *const fn (a: []const u8, b: []const u8) bool) PredictiveSearchIterator {
         const agent: PredictiveSearchAgent = .{
             .history = .init(gpa),
@@ -271,7 +320,7 @@ pub const MarisaTrie = struct {
 
     // Outputs a trie size analysis to std.log
     pub fn sizeReport(self: *MarisaTrie) void {
-        self.trie.sizeReport(1);
+        self.trie.sizeReport(0);
     }
 
     pub fn deinit(self: *MarisaTrie, allocator: std.mem.Allocator) void {
@@ -907,7 +956,7 @@ const LoudsTrie = struct {
     }
 
     fn sizeReport(self: *LoudsTrie, depth: usize) void {
-        std.log.info("Trie #{}", .{depth});
+        std.log.info("Trie #{}", .{depth + 1});
 
         std.log.info("\tlouds: {} kb", .{self.louds.ioSize() / 1024});
         std.log.info("\tlink_flags: {} kb", .{self.link_flags.ioSize() / 1024});

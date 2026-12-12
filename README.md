@@ -12,7 +12,11 @@ APIs for IO and the `std.mem.Allocator` interface to give the caller control ove
 ### TODO
 
 - Better error handling and tests
-- Documentation
+- Builder API? To avoid having to pass the whole item slice at once
+  - Assumes alphabetically sorted already
+  - Doesn't work with weight order
+- Size comparisons
+- Tail end flags
 
 
 ## Background
