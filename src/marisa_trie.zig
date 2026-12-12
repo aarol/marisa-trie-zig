@@ -3,16 +3,16 @@ const std = @import("std");
 const BitVector = @import("bit_vector.zig").BitVector;
 const Tail = @import("tail.zig").Tail;
 const Entry = @import("tail.zig").Entry;
-const Key = @import("key.zig").Key;
 const LookupState = @import("agent.zig").LookupState;
 const PredictiveSearchAgent = @import("agent.zig").PredictiveSearchAgent;
 const History = @import("agent.zig").History;
+const Key = @import("agent.zig").Key;
+const InvalidKeyId = @import("agent.zig").InvalidKeyId;
+const InvalidLinkId = @import("agent.zig").InvalidLinkId;
 const FlatVector = @import("flat_vector.zig").FlatVector;
 const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
 const Reader = @import("mapper.zig").Reader;
-const InvalidKeyId = @import("key.zig").InvalidKeyId;
-const InvalidLinkId = @import("key.zig").InvalidLinkId;
 
 pub const NodeOrder = enum(u8) {
     label_order,
@@ -117,7 +117,7 @@ pub const MarisaTrie = struct {
             self.agent.history.deinit();
             self.agent.lookup.key_buf.?.deinit();
         }
-    };
+    };  
     pub fn predictiveSearch(self: *const MarisaTrie, gpa: std.mem.Allocator, key: []const u8) PredictiveSearchIterator {
         const agent: PredictiveSearchAgent = .{
             .history = .init(gpa),
