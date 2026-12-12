@@ -4,6 +4,8 @@ pub const Trie = trie.MarisaTrie;
 pub const Key = @import("agent.zig").Key;
 pub const Config = trie.Config;
 pub const NodeOrder = trie.NodeOrder;
+pub const TailMode = @import("tail.zig").TailMode;
+pub const BuildError = trie.BuildError;
 
 test {
     const std = @import("std");

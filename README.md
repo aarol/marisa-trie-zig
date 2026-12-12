@@ -1,23 +1,40 @@
 # A MARISA trie library in Zig
 
-This is a rewrite of the [marisa-trie](https://github.com/s-yata/marisa-trie) C++ library in Zig.
+This is a port of the [marisa-trie](https://github.com/s-yata/marisa-trie) C++ library to Zig.
 
 It has the same functionality as the original library but with a more idiomatic Zig API. It uses standard Zig
 APIs for IO and the `std.mem.Allocator` interface to give the caller control over memory allocation.
 
-```zig
+## Basic usage
 
+See [example.zig](./example/example.zig)
+
+```zig
+var keys = [_]marisa.Key{
+    .{ .str = "Apple" },
+    .{ .str = "apply" },
+    .{ .str = "tomato" },
+};
+
+var trie: marisa.Trie = try .build(gpa, &keys, marisa.Config{});
+defer trie.deinit(gpa);
+
+const id: ?usize = trie.lookup("tomato", false);
+// Trie.build assigns an ID to each key
+std.debug.assert(id == keys[2].id);
+
+var iter = trie.predictiveSearch(gpa, "ap", true); // Case insensitive
+defer iter.deinit();
+
+var key: ?marisa.Key = try iter.next();
+std.debug.assert(std.mem.eql(u8, key.?.str, "Apple"));
+key = try iter.next();
+std.debug.assert(std.mem.eql(u8, key.?.str, "apply"));
 ```
 
 ### TODO
 
-- Better error handling and tests
-- Builder API? To avoid having to pass the whole item slice at once
-  - Assumes alphabetically sorted already
-  - Doesn't work with weight order
 - Size comparisons
-- Tail end flags
-
 
 ## Background
 
@@ -34,6 +51,10 @@ Tries support many useful operations:
 
 The MARISA trie is a static and space-efficient trie data structure. More precisely it is a recursive [Patricia trie](https://en.wikipedia.org/wiki/Radix_tree) where some nodes are stored in an inner trie.
 It is significantly more compact than other trie implementations because of its recursive nature.
+
+## Features
+
+
 
 ## AI usage
 

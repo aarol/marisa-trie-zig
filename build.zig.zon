@@ -1,20 +1,20 @@
 .{
     .name = .marisa_trie,
-    .version = "0.0.1",
+    .version = "1.0.0",
     .fingerprint = 0x41b7d5c1181c636a, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .zbench = .{
             .url = "https://github.com/hendriknielaender/zbench/archive/934718a11f038942208a93f3a826aebce70b2f15.tar.gz",
             .hash = "zbench-0.15.0-YTdc77dOAQAb4XlsyLbAG1h5Jtcl4jtVhiTKL-16vTfo",
+            .lazy = true,
         },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
-        // For example...
-        //"LICENSE",
-        //"README.md",
+        "LICENSE",
+        "README.md",
     },
 }

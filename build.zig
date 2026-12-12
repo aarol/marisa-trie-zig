@@ -57,6 +57,10 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&bench_cmd.step);
     bench_cmd.step.dependOn(b.getInstallStep());
 
+    const install_bench = b.addInstallArtifact(bench_exe, .{});
+    const bench_build_step = b.step("bench-build", "Build the benchmark executable");
+    bench_build_step.dependOn(&install_bench.step);
+
     const run_step = b.step("run", "Run the app");
 
     const run_cmd = b.addRunArtifact(exe);

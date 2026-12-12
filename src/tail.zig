@@ -7,6 +7,11 @@ const Mapper = @import("mapper.zig").Mapper;
 const Writer = @import("mapper.zig").Writer;
 const Reader = @import("mapper.zig").Reader;
 
+pub const TailMode = enum(u2) {
+    text_tail,
+    binary_tail,
+};
+
 /// Packs all tail strings into a compact byte buffer, merging suffixes
 pub const Tail = struct {
     buf: std.ArrayList(u8),
@@ -18,8 +23,11 @@ pub const Tail = struct {
     };
 
     /// Returns tail and a vector of offsets
-    pub fn init(allocator: std.mem.Allocator, entries: []Entry) !struct { tail: Tail, offsets: std.ArrayList(u32) } {
-        //TODO: binary tail mode?
+    pub fn init(
+        gpa: std.mem.Allocator,
+        entries: []Entry,
+        mode: TailMode,
+    ) !struct { tail: Tail, offsets: std.ArrayList(u32) } {
         for (entries, 0..) |*entry, i| {
             entry.id = i;
         }
@@ -27,7 +35,8 @@ pub const Tail = struct {
 
         var buf: std.ArrayList(u8) = .empty;
         var offsets: std.ArrayList(u32) = .empty;
-        try offsets.resize(allocator, entries.len);
+        try offsets.resize(gpa, entries.len);
+        var end_flags: BitVector = .empty;
 
         var dummy: Entry = .{ .str = "" };
         var last: *const Entry = &dummy;
@@ -46,17 +55,24 @@ pub const Tail = struct {
             } else {
                 offsets.items[current.id] = @intCast(buf.items.len);
                 for (1..current.length() + 1) |j| {
-                    try buf.append(allocator, current.get(current.length() - j));
+                    try buf.append(gpa, current.get(current.length() - j));
+                }
+                if (mode == .text_tail) {
+                    try buf.append(gpa, 0);
+                } else {
+                    for (1..current.str.len) |_| {
+                        try end_flags.append(gpa, 0);
+                    }
+                    try end_flags.append(gpa, 1);
                 }
 
-                try buf.append(allocator, 0);
-                std.debug.assert(buf.items.len <= std.math.maxInt(u32));
+                if (buf.items.len > std.math.maxInt(u32)) return error.TooLarge;
             }
             last = current;
         }
-        try buf.shrinkToLen(allocator);
+        try buf.shrinkToLen(gpa);
 
-        return .{ .tail = .{ .buf = buf, .end_flags = .empty }, .offsets = offsets };
+        return .{ .tail = .{ .buf = buf, .end_flags = end_flags }, .offsets = offsets };
     }
 
     pub fn map(mapper: *Mapper) Tail {
@@ -77,11 +93,17 @@ pub const Tail = struct {
         try self.end_flags.write(writer);
     }
 
-    pub fn get(self: Tail, i: usize) [:0]const u8 {
+    pub fn get(self: Tail, i: usize) []const u8 {
         std.debug.assert(i < self.buf.items.len);
         const rest = self.buf.items[i..];
-        const s = std.mem.sliceTo(rest, 0);
-        return rest[0..s.len :0];
+        if (self.end_flags.size == 0) {
+            const s = std.mem.sliceTo(rest, 0);
+            return rest[0..s.len];
+        } else {
+            var end = i;
+            while (self.end_flags.get(end) == 0) : (end += 1) {}
+            return self.buf.items[i .. end + 1];
+        }
     }
 
     pub fn size(self: Tail) usize {
@@ -193,7 +215,7 @@ test "Tail" {
     defer entries.deinit(allocator);
 
     {
-        var res = try Tail.init(allocator, entries.items);
+        var res = try Tail.init(allocator, entries.items, .text_tail);
         defer res.offsets.deinit(allocator);
         defer res.tail.deinit(allocator);
 
@@ -204,7 +226,7 @@ test "Tail" {
     try entries.append(allocator, .{ .str = "X" });
 
     {
-        var res = try Tail.init(allocator, entries.items);
+        var res = try Tail.init(allocator, entries.items, .text_tail);
         defer res.offsets.deinit(allocator);
         defer res.tail.deinit(allocator);
 
@@ -214,29 +236,38 @@ test "Tail" {
         try std.testing.expectEqual(res.offsets.items.len, entries.items.len);
         try std.testing.expectEqual(res.offsets.items[0], 0);
         try std.testing.expectEqual(res.tail.get(res.offsets.items[0])[0], 'X');
-        try std.testing.expectEqual(res.tail.get(res.offsets.items[0] + 1)[0], 0);
+        try std.testing.expectEqual(res.tail.get(res.offsets.items[0] + 1).len, 0);
     }
+}
 
-    entries.clearRetainingCapacity();
-    try entries.append(allocator, .{ .str = "abc" });
-    try entries.append(allocator, .{ .str = "bc" });
-    try entries.append(allocator, .{ .str = "abc" });
-    try entries.append(allocator, .{ .str = "c" });
-    try entries.append(allocator, .{ .str = "ABC" });
-    try entries.append(allocator, .{ .str = "AB" });
+test "Tail text_tail" {
+    try testTrie(.text_tail);
+}
+test "Tail binary_tail" {
+    try testTrie(.binary_tail);
+}
 
-    {
-        var res = try Tail.init(allocator, entries.items);
-        defer res.offsets.deinit(allocator);
-        defer res.tail.deinit(allocator);
+fn testTrie(mode: TailMode) !void {
+    const gpa = std.testing.allocator;
+    var entries: std.ArrayList(Entry) = .empty;
+    defer entries.deinit(gpa);
 
-        std.mem.sort(Entry, entries.items, {}, Entry.lessThanId);
+    try entries.append(gpa, .{ .str = "abc" });
+    try entries.append(gpa, .{ .str = "bc" });
+    try entries.append(gpa, .{ .str = "abc" });
+    try entries.append(gpa, .{ .str = "c" });
+    try entries.append(gpa, .{ .str = "ABC" });
+    try entries.append(gpa, .{ .str = "AB" });
 
-        try std.testing.expectEqual(res.tail.size(), 11);
-        try std.testing.expectEqual(res.offsets.items.len, entries.items.len);
-        for (0..entries.items.len) |i| {
-            const slice = res.tail.get(res.offsets.items[i]);
-            try std.testing.expectEqualSentinel(u8, 0, @ptrCast(entries.items[i].str), slice);
-        }
+    var res = try Tail.init(gpa, entries.items, mode);
+    defer res.offsets.deinit(gpa);
+    defer res.tail.deinit(gpa);
+
+    std.mem.sort(Entry, entries.items, {}, Entry.lessThanId);
+
+    try std.testing.expectEqual(res.offsets.items.len, entries.items.len);
+    for (0..entries.items.len) |i| {
+        const slice = res.tail.get(res.offsets.items[i]);
+        try std.testing.expectEqualSlices(u8, @ptrCast(entries.items[i].str), slice);
     }
 }

@@ -2,6 +2,7 @@ const std = @import("std");
 
 const BitVector = @import("bit_vector.zig").BitVector;
 const Tail = @import("tail.zig").Tail;
+const TailMode = @import("tail.zig").TailMode;
 const Entry = @import("tail.zig").Entry;
 const LookupState = @import("agent.zig").LookupState;
 const PredictiveSearchAgent = @import("agent.zig").PredictiveSearchAgent;
@@ -21,8 +22,17 @@ pub const NodeOrder = enum(u8) {
 
 pub const Config = packed struct(u32) {
     node_order: NodeOrder = NodeOrder.weight_order,
+    /// The number of nested tries. More nested tries give better compression but slower queries.
+    ///
+    /// 3-5 is usually the sweet spot.
     num_tries: u8 = 3,
-    _pad: u16 = 0,
+    /// In text tail mode, tail suffixes are terminated by a null-byte.
+    ///
+    /// Binary tail uses a bit-vector to indicate suffix termination.
+    ///
+    /// Text tail is smaller for longer suffixes, binary tail is smaller for shorter suffixes.
+    tail_mode: TailMode = .text_tail,
+    _pad: u14 = 0,
 
     fn map(mapper: *Mapper) Config {
         return @bitCast(mapper.map(u32));
@@ -37,6 +47,11 @@ pub const Config = packed struct(u32) {
     }
 };
 
+pub const BuildError = error{
+    OutOfMemory,
+    TooLarge, // Trie does not fit in integer limits
+};
+
 pub const MarisaTrie = struct {
     trie: LoudsTrie,
 
@@ -44,12 +59,12 @@ pub const MarisaTrie = struct {
     /// or label order (see `Config.node_order`), and each key will be modified to have an ID from 0 to `trie.numKeys() - 1`.
     ///
     /// If there are duplicate keys, they are given the same ID.
-    pub fn build(gpa: std.mem.Allocator, keys: []Key, config: Config) !MarisaTrie {
+    pub fn build(gpa: std.mem.Allocator, keys: []Key, config: Config) BuildError!MarisaTrie {
         const trie = try LoudsTrie.build(gpa, keys, config);
         return .{ .trie = trie };
     }
 
-    /// Interpret the given byte slice as a MARISA trie.
+    /// Interpret the given byte slice as a MARISA trie. Requires alignment of 8 bytes.
     ///
     /// `bytes` must outlive the trie returned by this function.
     ///
@@ -60,7 +75,7 @@ pub const MarisaTrie = struct {
     /// an allocator to allocate the nested trie structure (but not the data).
     ///
     /// You can also use this with a memory map / mmap, see `std.Io.File.createMemoryMap()`.
-    pub fn fromBytes(gpa: std.mem.Allocator, bytes: []u8) !MarisaTrie {
+    pub fn fromBytes(gpa: std.mem.Allocator, bytes: []align(8) u8) error{OutOfMemory}!MarisaTrie {
         var mapper: Mapper = .init(bytes);
         mapper.mapHeader();
         return .{ .trie = try LoudsTrie.map(gpa, &mapper) };
@@ -554,7 +569,7 @@ const LoudsTrie = struct {
         return trie;
     }
 
-    fn build_trie(self: *LoudsTrie, comptime KeyT: type, allocator: std.mem.Allocator, keys: *std.ArrayList(KeyT), terminals: *std.ArrayList(u32), trie_id: usize) std.mem.Allocator.Error!void {
+    fn build_trie(self: *LoudsTrie, comptime KeyT: type, allocator: std.mem.Allocator, keys: *std.ArrayList(KeyT), terminals: *std.ArrayList(u32), trie_id: usize) BuildError!void {
         try self.build_current_trie(KeyT, allocator, keys, terminals, trie_id);
 
         var next_terminals: std.ArrayList(u32) = .empty;
@@ -688,7 +703,7 @@ const LoudsTrie = struct {
             for (0..keys.items.len) |i| {
                 entries.items[i] = .{ .str = @ptrCast(keys.items[i].str) };
             }
-            const result = try Tail.init(allocator, entries.items);
+            const result = try Tail.init(allocator, entries.items, config.tail_mode);
             self.tail = result.tail;
             terminals.* = result.offsets;
             return;
@@ -756,6 +771,8 @@ const LoudsTrie = struct {
     }
 
     fn reverseLookup(self: *const LoudsTrie, gpa: std.mem.Allocator, id: usize) !?[]u8 {
+        if (id >= self.numNodes()) return null;
+
         var state: LookupState = .{ .query = .{ .id = id }, .key_buf = .init(gpa) };
         defer state.key_buf.?.deinit();
 
@@ -1314,12 +1331,12 @@ test "Trie save and load " {
 
     try testTrie(gpa, &trie, keyset.items);
 
-    var a_writer = std.Io.Writer.Allocating.init(gpa);
+    var a_writer = std.Io.Writer.Allocating.initAligned(gpa, .@"8");
     defer a_writer.deinit();
 
     try trie.save(&a_writer.writer);
 
-    var mapped_trie = try MarisaTrie.fromBytes(gpa, a_writer.written());
+    var mapped_trie = try MarisaTrie.fromBytes(gpa, @alignCast(a_writer.written()));
     defer mapped_trie.deinit(gpa);
 
     try testTrie(gpa, &mapped_trie, keyset.items);

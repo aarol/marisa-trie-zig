@@ -16,7 +16,7 @@ const BitVectorRank1 = struct {
 
     pub fn run(self: *BitVectorRank1, _: std.mem.Allocator) void {
         for (0..self.bv.size) |i| {
-            const res = if (self.use_poppy) self.bv.rank1New(i) else self.bv.rank1(i);
+            const res = if (self.use_poppy) self.bv.rank1(i) else self.bv.rank1_old(i);
             std.mem.doNotOptimizeAway(res);
         }
     }
