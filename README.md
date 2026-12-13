@@ -72,7 +72,7 @@ Tries support many useful operations:
 
 * Lookup: check if a string exists in the trie and return its ID
 * Reverse lookup: find a string from its ID
-* Common prefix search: find every string which is a substring of the input string.
+* Common prefix search: find every string which is a prefix of the input string.
 * Predictive search: find every string which begins with the input string.
 
 The MARISA trie is a static and space-efficient trie data structure. More precisely it is a recursive [Patricia trie](https://en.wikipedia.org/wiki/Radix_tree) where some nodes are stored in an inner trie.
